@@ -1304,6 +1304,23 @@ final class WeftTests: XCTestCase {
         XCTAssertEqual(ConversationCounts(topics: 4, followUps: 2).summary, "4 topics · 2 follow-ups")
         XCTAssertEqual(ConversationCounts(topics: 1, followUps: 0).summary, "1 topic", "no follow-ups: don't say so")
     }
+
+    /// Antigravity takes `--yes` after the id as a second id and deletes
+    /// nothing, leaving the messages in its saved history.
+    func testAntigravityCleanupPutsFlagBeforeID() {
+        XCTAssertEqual(CLIRunner.antigravityCleanArguments("abc"), ["conversations", "clean", "--yes", "abc"])
+    }
+
+    /// Thinking is billed as output, so it counts in the token log.
+    func testAntigravityUsageCountsThinking() throws {
+        let out = """
+        {"event":"init","conversation_id":"c1"}
+        {"event":"result","result":{"conversation_id":"c1","response":"{}","usage":{"input_tokens":4000,"cache_read_tokens":1000,"output_tokens":600,"thinking_tokens":900}}}
+        """
+        let result = try XCTUnwrap(CLIRunner.parseAntigravityStream(out))
+        XCTAssertEqual(result.conversationID, "c1")
+        XCTAssertEqual(result.usage, TokenUsage(input: 3000, cachedInput: 1000, output: 1500))
+    }
 }
 
 @objc(WeftFakeImage) private final class FakeImage: NSObject, NSCoding {

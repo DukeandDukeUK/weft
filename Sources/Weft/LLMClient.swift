@@ -275,7 +275,7 @@ struct LLMClient: Sendable {
 // MARK: - Subscription CLIs
 
 enum CLIRunner {
-    private struct AntigravityResult {
+    struct AntigravityResult {
         var conversationID: String?
         var response: String?
         var error: String?
@@ -412,7 +412,7 @@ enum CLIRunner {
             // default. Delete the one-shot copy best-effort; ignore failures
             // because older CLI versions may not support deletion by ID.
             if provider == .gemini, let id = geminiConversationID {
-                CLIRunner.deleteProviderSession(executable: exe, arguments: ["conversations", "clean", id, "--yes"], environment: nil, workingDirectory: work)
+                CLIRunner.deleteProviderSession(executable: exe, arguments: antigravityCleanArguments(id), environment: nil, workingDirectory: work)
             }
             if provider == .grok, let grokSessionID {
                 var env = ProcessInfo.processInfo.environment
@@ -505,7 +505,7 @@ enum CLIRunner {
     /// Antigravity stream-json is one event per line. The final `result`
     /// event carries the answer and cumulative usage; `init` carries the same
     /// conversation id before the result exists.
-    private static func parseAntigravityStream(_ out: String) -> AntigravityResult? {
+    static func parseAntigravityStream(_ out: String) -> AntigravityResult? {
         var conversationID: String?
         var finalResult: [String: Any]?
         for line in out.split(separator: "\n") {
@@ -528,7 +528,8 @@ enum CLIRunner {
             usage = TokenUsage(
                 input: max(input - cached, 0),
                 cachedInput: cached,
-                output: usageDict["output_tokens"] as? Int ?? 0
+                // Thinking is billed as output but reported separately.
+                output: (usageDict["output_tokens"] as? Int ?? 0) + (usageDict["thinking_tokens"] as? Int ?? 0)
             )
         }
         return AntigravityResult(
@@ -583,7 +584,7 @@ enum CLIRunner {
             return TokenUsage(
                 input: max(input - cached, 0),
                 cachedInput: cached,
-                output: usage["output_tokens"] as? Int ?? 0
+                output: (usage["output_tokens"] as? Int ?? 0) + (usage["thinking_tokens"] as? Int ?? 0)
             )
         }
         guard let stats = root["stats"] as? [String: Any],
@@ -600,6 +601,13 @@ enum CLIRunner {
             )
         }
         return total
+    }
+
+    /// `agy conversations clean` stops reading flags at the first id, so
+    /// `--yes` must come first; after the id it's taken as a second id and
+    /// nothing is deleted.
+    static func antigravityCleanArguments(_ id: String) -> [String] {
+        ["conversations", "clean", "--yes", id]
     }
 
     /// Best-effort removal of a provider-side local conversation copy. This
