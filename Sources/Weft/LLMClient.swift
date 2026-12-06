@@ -348,9 +348,32 @@ enum CLIRunner {
                 "message": ["content": combined(systemPrompt, input)],
             ])
             stdinText = (String(data: event, encoding: .utf8) ?? "") + "\n"
+
+            // A workspace-scoped agent limited to its response channel prevents
+            // permission grants made for the user's real projects from being
+            // reused against untrusted message text.
+            let agentDir = work.appendingPathComponent(".agents/agents/weft-sorting", isDirectory: true)
+            try FileManager.default.createDirectory(at: agentDir, withIntermediateDirectories: true)
+            let agent = """
+            ---
+            name: weft-sorting
+            description: Answers one classification prompt without using tools.
+            mainAgent: true
+            subagent: false
+            tools:
+              - send_message
+            commandExecutionPolicy: off
+            inheritMcp: false
+            inheritCustomizations: false
+            ---
+            Answer the user's classification request directly. Do not inspect files, run commands, use web access, or invoke other agents.
+            """
+            try Data(agent.utf8).write(to: agentDir.appendingPathComponent("agent.md"))
+
             args = [
                 "--mode", "default",
                 "--sandbox",
+                "--agent", "weft-sorting",
                 "--disable-slash-commands",
                 "--input-format", "stream-json",
                 "--output-format", "stream-json",

@@ -133,7 +133,9 @@ struct MessageSender: Sendable {
         let folder = stagingFolder.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let copy = folder.appending(path: file.lastPathComponent)
-        try FileManager.default.copyItem(at: file, to: copy)
+        // Copy the target's contents rather than the symlink itself; chmod
+        // must never follow the link back to the user's original file.
+        try FileManager.default.copyItem(at: file.resolvingSymlinksInPath(), to: copy)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
         return copy
     }

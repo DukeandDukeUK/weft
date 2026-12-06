@@ -276,25 +276,44 @@ final class AppSettings {
         return chosen.isEmpty ? RecommendationStore.shared.recommendedModel(for: provider) : chosen
     }
 
-    /// Older versions had no "automatic" model choice: picking the recommended
-    /// cloud model stored its exact ID, pinning it. Move those cloud choices
-    /// back to automatic once. Local models stay pinned because a newly
-    /// recommended model may not be downloaded yet.
-    func unpinLegacyRecommendedCloudModelsOnce() {
-        let key = "weft.unpinnedRecommendedCloudModels"
+    /// Antigravity model slugs documented by `agy models` at migration time.
+    /// Newer ones needn't be listed here: a user can still enter them after
+    /// the migration, while unknown legacy values safely fall back to the CLI
+    /// default rather than making every Google sort fail.
+    private static let documentedAntigravityModels: Set<String> = [
+        "gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low",
+        "gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-low",
+        "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low",
+        "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator",
+        "gemini-4-argon-high", "gemini-4-argon-medium",
+        "gemini-3.8-flash-high", "gemini-3.8-flash-medium",
+        "gemini-3.7-flash-high", "gemini-3.7-flash-medium",
+        "gemini-3.6-flash-high", "gemini-3.6-flash-medium",
+        "gemini-3.1-pro-high",
+    ]
+
+    /// Google model IDs saved for the old Gemini CLI are not valid
+    /// Antigravity slugs. Clear unverified pins once so Google follows the
+    /// tool's default; don't touch other explicit cloud choices, because the
+    /// old UI didn't record whether they were intentional pins.
+    func migrateProviderModelsOnce() {
+        let key = "weft.migratedProviderModels"
         guard !defaults.bool(forKey: key) else { return }
         defaults.set(true, forKey: key)
-        var changed = false
-        for provider in Provider.allCases where !provider.isLocal {
-            let current = RecommendationStore.shared.recommendedModel(for: provider)
-            let builtIn = RecommendationStore.builtIn.entry(provider)?.recommended ?? ""
-            let pinned = model(for: provider)
-            if !pinned.isEmpty, pinned == current || pinned == builtIn || pinned == provider.defaultModel {
-                models[provider.rawValue] = ""
-                changed = true
-            }
-        }
-        if changed { defaults.set(models, forKey: Keys.models) }
+        let pinned = model(for: .gemini)
+        guard !pinned.isEmpty, !Self.documentedAntigravityModels.contains(pinned) else { return }
+        models[Provider.gemini.rawValue] = ""
+        defaults.set(models, forKey: Keys.models)
+    }
+
+    /// True once for an install that pre-dates hidden notification previews
+    /// and has not chosen either way since. The caller should rebuild pending
+    /// reminders; later changes are handled by the Settings onChange hook.
+    func completeNotificationPreviewMigrationOnce() -> Bool {
+        let key = "weft.migratedNotificationPreviews"
+        guard !defaults.bool(forKey: key) else { return false }
+        defaults.set(true, forKey: key)
+        return defaults.object(forKey: Keys.hidePreviews) == nil
     }
 
     /// Nil when no provider is set up yet.

@@ -86,7 +86,7 @@ Based on list prices per million tokens (input / output): Sonnet 5.5 $2 / $10, H
 - At launch Weft contacts GitHub to check for updates and to read its model recommendations (`recommendations.json` in this project). GitHub sees your internet address; no messages or personal data are sent.
 - Notifications and follow-up reminders hide message text by default. If you turn previews on, macOS can show that text on the lock screen.
 - Contacts access is optional. Weft shows names next to numbers, and the names are also part of the text sent to the AI you chose, so it knows who said what. Without Contacts access, phone numbers and email addresses are sent instead. With Ollama or LM Studio, message processing stays on your Mac.
-- The provider command-line tools are run in restricted one-shot modes. Claude and Codex are explicitly ephemeral. Antigravity and Grok can still save conversation records locally as part of their own CLIs; Weft asks those tools to delete each one-shot record after use, but deletion depends on the installed CLI version and cannot be guaranteed by Weft.
+- The provider command-line tools are run in restricted one-shot modes. Claude and Codex are explicitly ephemeral. Weft invokes Antigravity through a workspace-scoped agent with no file, shell, web, subagent, or other tool access, so permissions granted in your ordinary Antigravity projects are not reused while sorting messages. Antigravity and Grok can still save conversation records locally as part of their own CLIs; Weft asks those tools to delete each one-shot record after use, but deletion depends on the installed CLI version and cannot be guaranteed by Weft.
 
 ## Limitations
 

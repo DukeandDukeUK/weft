@@ -1085,6 +1085,58 @@ final class WeftTests: XCTestCase {
         XCTAssertEqual(sent, ["Re: Car search — hello", "hi again"])
     }
 
+    // MARK: - provider model migration
+
+    func testProviderModelMigrationOnlyClearsUnverifiedGooglePins() {
+        let settings = AppSettings.shared
+        let defaults = UserDefaults.standard
+        let migrationKey = "weft.migratedProviderModels"
+        let oldMigrationValue = defaults.object(forKey: migrationKey)
+        let oldModels = Dictionary(uniqueKeysWithValues: Provider.allCases.map { ($0, settings.model(for: $0)) })
+        defer {
+            for (provider, model) in oldModels { settings.setModel(model, for: provider) }
+            if let oldMigrationValue {
+                defaults.set(oldMigrationValue, forKey: migrationKey)
+            } else {
+                defaults.removeObject(forKey: migrationKey)
+            }
+        }
+
+        defaults.removeObject(forKey: migrationKey)
+        settings.setModel("gemini-2.5-pro", for: .gemini)
+        settings.setModel("claude-sonnet-5-5", for: .claude)
+        settings.migrateProviderModelsOnce()
+        XCTAssertEqual(settings.model(for: .gemini), "", "an old Gemini CLI ID would fail in Antigravity")
+        XCTAssertEqual(settings.model(for: .claude), "claude-sonnet-5-5", "other explicit cloud pins are preserved")
+
+        defaults.removeObject(forKey: migrationKey)
+        settings.setModel("gemini-4-hydrogen-medium", for: .gemini)
+        settings.migrateProviderModelsOnce()
+        XCTAssertEqual(settings.model(for: .gemini), "gemini-4-hydrogen-medium", "a documented Antigravity slug is preserved")
+    }
+
+    func testNotificationPreviewMigrationRunsOnlyForUnsetLegacyChoice() {
+        let settings = AppSettings.shared
+        let defaults = UserDefaults.standard
+        let migrationKey = "weft.migratedNotificationPreviews"
+        let hideKey = "weft.notifyHidePreviews"
+        let oldMigrationValue = defaults.object(forKey: migrationKey)
+        let oldHideValue = defaults.object(forKey: hideKey)
+        defer {
+            if let oldMigrationValue { defaults.set(oldMigrationValue, forKey: migrationKey) } else { defaults.removeObject(forKey: migrationKey) }
+            if let oldHideValue { defaults.set(oldHideValue, forKey: hideKey) } else { defaults.removeObject(forKey: hideKey) }
+        }
+
+        defaults.removeObject(forKey: migrationKey)
+        defaults.removeObject(forKey: hideKey)
+        XCTAssertTrue(settings.completeNotificationPreviewMigrationOnce(), "an upgrade with no explicit choice rebuilds pending reminders")
+        XCTAssertFalse(settings.completeNotificationPreviewMigrationOnce(), "the rebuild happens once")
+
+        defaults.removeObject(forKey: migrationKey)
+        defaults.set(false, forKey: hideKey)
+        XCTAssertFalse(settings.completeNotificationPreviewMigrationOnce(), "an explicit preview choice is respected")
+    }
+
     // MARK: - 0.4.14 sending files
 
     func testFileAttachments() throws {
@@ -1104,6 +1156,20 @@ final class WeftTests: XCTestCase {
         let staged = try MessageSender.stage(file)
         XCTAssertEqual(staged.lastPathComponent, file.lastPathComponent)
         XCTAssertTrue(FileManager.default.fileExists(atPath: staged.path))
+        // Staging a symlink copies its target's contents and chmods only the
+        // copy, never the user's original file.
+        let target = scratch.appendingPathComponent("original.txt")
+        try Data("original".utf8).write(to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: target.path)
+        let link = scratch.appendingPathComponent("linked.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let stagedLink = try MessageSender.stage(link)
+        XCTAssertEqual(stagedLink.lastPathComponent, link.lastPathComponent)
+        XCTAssertEqual(try String(contentsOf: stagedLink, encoding: .utf8), "original")
+        let originalMode = (try FileManager.default.attributesOfItem(atPath: target.path)[.posixPermissions] as? NSNumber)?.intValue
+        let stagedMode = (try FileManager.default.attributesOfItem(atPath: stagedLink.path)[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(originalMode, 0o755)
+        XCTAssertEqual(stagedMode, 0o600)
         MessageSender.clearOldStagedFiles(olderThan: -1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
     }

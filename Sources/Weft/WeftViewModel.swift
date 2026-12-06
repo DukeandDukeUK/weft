@@ -250,7 +250,7 @@ final class WeftViewModel {
             }
         }
         await RecommendationStore.shared.refresh()
-        settings.unpinLegacyRecommendedCloudModelsOnce()
+        settings.migrateProviderModelsOnce()
         await settings.autoPickProviderIfNeeded()
         // After the AI is known: the one-time migration counts already
         // sorted conversations as OK'd for the AI in use.
@@ -291,12 +291,14 @@ final class WeftViewModel {
             notice = error.localizedDescription
             return
         }
+        let rebuildMigratedReminderPreviews = settings.completeNotificationPreviewMigrationOnce()
         if let saved = settings.selectedChatRowID,
            let chat = chats.first(where: { $0.id == saved }) {
             await selectChat(chat)
         } else {
             showChatPicker = true
         }
+        if rebuildMigratedReminderPreviews { resyncAllReminders() }
     }
 
     /// Restart Weft so macOS applies newly granted Full Disk Access.
@@ -1521,7 +1523,8 @@ final class WeftViewModel {
         // Reminders from conversations you've since removed: cancel them.
         Notifier.shared.removeReminders(exceptChats: Set(settings.followedChats))
         for chat in settings.followedChats {
-            let chatLoops = chat == settings.selectedChatRowID ? loops : (SegmentationCache.load(chatId: chat)?.loops ?? [])
+            let cachedLoops = SegmentationCache.load(chatId: chat)?.loops ?? []
+            let chatLoops = chat == settings.selectedChatRowID && !loops.isEmpty ? loops : cachedLoops
             let name = chats.first { $0.id == chat }.map { ContactNames.shared.shortDisplay($0.participants) } ?? "Weft"
             Notifier.shared.syncReminders(loops: chatLoops, chat: chat, conversationName: name, settings: settings)
         }
