@@ -84,7 +84,7 @@ final class RecommendationStore {
         ]),
         "codex": .init(recommended: "gpt-6-luna", note: "Light on your ChatGPT plan's usage."),
         "grok": .init(recommended: "grok-4.7", note: "Grok's current default."),
-        "gemini": .init(note: "Uses the Gemini CLI's own default model."),
+        "gemini": .init(note: "Uses Antigravity CLI's current default model."),
         "ollama": .init(note: "Free and private; sized to this Mac's memory.", localTiers: [
             .init(minMemoryGB: 16, model: "qwen3:8b", size: "5 GB"),
             .init(minMemoryGB: 0, model: "qwen3:4b", size: "2.5 GB"),

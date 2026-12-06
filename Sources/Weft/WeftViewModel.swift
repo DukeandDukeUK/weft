@@ -250,6 +250,7 @@ final class WeftViewModel {
             }
         }
         await RecommendationStore.shared.refresh()
+        settings.unpinLegacyRecommendedCloudModelsOnce()
         await settings.autoPickProviderIfNeeded()
         // After the AI is known: the one-time migration counts already
         // sorted conversations as OK'd for the AI in use.

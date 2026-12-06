@@ -82,15 +82,17 @@ struct AISettingsSection: View {
     }
 
     /// Menu of the models this provider offers, recommended one first and
-    /// marked; "Other…" lets you type any model name.
+    /// marked. Cloud providers also have an Automatic choice: an empty stored
+    /// value follows recommendations as they change. "Other…" pins a typed name.
     @ViewBuilder
     private func modelRow(_ provider: Provider, status: ProviderStatus?) -> some View {
         let recommended = store.recommendedModel(for: provider)
-        let selected = settings.effectiveModel(for: provider)
+        let chosen = settings.model(for: provider)
+        let effective = settings.effectiveModel(for: provider)
         let ordered = options.filter { $0.id == recommended } + options.filter { $0.id != recommended }
 
         Picker("Model", selection: Binding(
-            get: { typingOther ? "__other__" : (ordered.contains { $0.id == selected } || selected.isEmpty ? selected : "__other__") },
+            get: { typingOther ? "__other__" : (chosen.isEmpty ? "" : (ordered.contains { $0.id == chosen } ? chosen : "__other__")) },
             set: { value in
                 testResult = nil
                 if value == "__other__" {
@@ -102,8 +104,13 @@ struct AISettingsSection: View {
                 }
             }
         )) {
-            if recommended.isEmpty {
-                Text("Default (the tool chooses) — Recommended").tag("")
+            if !provider.isLocal {
+                if recommended.isEmpty {
+                    Text("Default (the tool chooses) — Recommended").tag("")
+                } else {
+                    let label = ordered.first { $0.id == recommended }?.label ?? recommended
+                    Text("Automatic — \(label) — Recommended").tag("")
+                }
             }
             ForEach(ordered) { option in
                 Text(option.id == recommended ? String(localized: "\(option.label) — Recommended") : option.label).tag(option.id)
@@ -112,7 +119,7 @@ struct AISettingsSection: View {
             Text("Other…").tag("__other__")
         }
 
-        if typingOther || (!selected.isEmpty && !ordered.contains { $0.id == selected }) {
+        if typingOther || (!effective.isEmpty && !ordered.contains { $0.id == effective } && !chosen.isEmpty) {
             TextField("Model name", text: $modelDraft, prompt: Text("Exact model name"))
                 .onSubmit { settings.setModel(modelDraft, for: provider) }
                 .onChange(of: modelDraft) { _, value in settings.setModel(value, for: provider) }
@@ -244,7 +251,7 @@ struct AISettingsSection: View {
         switch provider {
         case .claude: return String(localized: "Conversation text is sent to Anthropic for sorting and counts against your Claude plan's usage. No API key is used.")
         case .codex: return String(localized: "Conversation text is sent to OpenAI for sorting and counts against your ChatGPT plan's usage. No API key is used.")
-        case .gemini: return String(localized: "Conversation text is sent to Google for sorting, using your Google account's Gemini CLI allowance. No API key is used.")
+        case .gemini: return String(localized: "Conversation text is sent to Google for sorting, using your Google account's Antigravity allowance. No API key is used.")
         case .grok: return String(localized: "Conversation text is sent to xAI for sorting and counts against your Grok plan's usage. No API key is used.")
         case .ollama, .lmstudio: return String(localized: "Message processing stays on this Mac.")
         }

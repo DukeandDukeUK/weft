@@ -58,12 +58,12 @@ Weft uses an AI you already have. **It never asks for an API key**: the subscrip
 |---|---|---|
 | **Claude** | A Claude subscription + [Claude Code](https://claude.com/claude-code), signed in | Anthropic |
 | **ChatGPT** | A ChatGPT subscription + the [Codex CLI](https://github.com/openai/codex), signed in (`codex login`) | OpenAI |
-| **Gemini** | A Google account + the [Gemini CLI](https://github.com/google-gemini/gemini-cli), signed in | Google |
+| **Google** | A Google account + [Antigravity CLI](https://antigravity.google/product/antigravity-cli), signed in by running `agy` once | Google |
 | **Grok** | A Grok subscription + the Grok CLI, signed in (`grok login`) | xAI |
 | **Ollama** | Nothing to pay for: install [Ollama](https://ollama.com/download) and Weft downloads a model for you | Stays on your Mac |
 | **LM Studio** | Nothing to pay for: install [LM Studio](https://lmstudio.ai), load a model, start its server | Stays on your Mac |
 
-Settings shows which of these are already on your Mac, and offers a **Model** menu for each with the recommended choice marked. If you use a local model and a better one suits your Mac, Weft offers to download it.
+Settings shows which of these are already on your Mac, and offers a **Model** menu for each. For cloud providers, leave the menu on **Automatic** to follow the current recommendation when it changes; picking a named model or typing another one pins that exact model. Weft downloads recommendations from `recommendations.json`, but does not install or replace local models automatically. If you use a local model and a better one suits your Mac, Weft offers to download it.
 
 **No subscription?** Choose **Ollama (local)** in Settings. Install Ollama from the link Weft shows, come back, and click **Download** to get the recommended model (about 2.5–5 GB, depending on your Mac's memory). Local models are free and private, but they sort less well than the subscription AIs and can only look at a shorter stretch of the conversation at a time.
 
@@ -84,8 +84,9 @@ Based on list prices per million tokens (input / output): Sonnet 5.5 $2 / $10, H
 - To sort, Weft sends the text of the conversations you added (and who sent each message) to the AI you chose, and nothing else. Each added conversation uses a little of your AI plan as new messages arrive. With Ollama or LM Studio, message processing stays on your Mac.
 - Weft has no account, no server, no analytics and no tracking. Topics and follow-ups are saved in `~/Library/Application Support/Weft/`.
 - At launch Weft contacts GitHub to check for updates and to read its model recommendations (`recommendations.json` in this project). GitHub sees your internet address; no messages or personal data are sent.
-- Notifications and follow-up reminders show message text, which macOS can show on the lock screen. Turn on **Hide message text in notifications** (Settings → Notifications) to show only "New message".
+- Notifications and follow-up reminders hide message text by default. If you turn previews on, macOS can show that text on the lock screen.
 - Contacts access is optional. Weft shows names next to numbers, and the names are also part of the text sent to the AI you chose, so it knows who said what. Without Contacts access, phone numbers and email addresses are sent instead. With Ollama or LM Studio, message processing stays on your Mac.
+- The provider command-line tools are run in restricted one-shot modes. Claude and Codex are explicitly ephemeral. Antigravity and Grok can still save conversation records locally as part of their own CLIs; Weft asks those tools to delete each one-shot record after use, but deletion depends on the installed CLI version and cannot be guaranteed by Weft.
 
 ## Limitations
 

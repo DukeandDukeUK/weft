@@ -14,7 +14,7 @@ enum Provider: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: return String(localized: "Claude (Claude subscription)")
         case .codex: return String(localized: "ChatGPT (Codex CLI, ChatGPT subscription)")
-        case .gemini: return String(localized: "Gemini (Gemini CLI, Google account)")
+        case .gemini: return String(localized: "Google (Antigravity CLI, free / AI Pro account)")
         case .grok: return String(localized: "Grok (Grok CLI, SuperGrok / X subscription)")
         case .ollama: return String(localized: "Ollama (local)")
         case .lmstudio: return String(localized: "LM Studio (local)")
@@ -28,7 +28,9 @@ enum Provider: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: return "claude"
         case .codex: return "codex"
-        case .gemini: return "gemini"
+        // Google's personal-account CLI is Antigravity (`agy`); the old
+        // Gemini CLI is enterprise/licensed access only since June 2026.
+        case .gemini: return "agy"
         case .grok: return "grok"
         case .ollama, .lmstudio: return nil
         }
@@ -49,7 +51,7 @@ enum Provider: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: return String(localized: "Install Claude Code, then run `claude` once in Terminal and sign in.")
         case .codex: return String(localized: "Install the Codex CLI, then run `codex login` in Terminal and sign in with ChatGPT.")
-        case .gemini: return String(localized: "Install the Gemini CLI, then run `gemini` once in Terminal and sign in with Google.")
+        case .gemini: return String(localized: "Install Antigravity CLI, then run `agy` once in Terminal and sign in with Google.")
         case .grok: return String(localized: "Install the Grok CLI (version 1.0.13 or later), then run `grok login` in Terminal.")
         case .ollama: return String(localized: "Install Ollama and download a model (e.g. `ollama pull qwen3:8b`).")
         case .lmstudio: return String(localized: "Install LM Studio, load a model, and start its local server (port 1234).")
@@ -273,6 +275,13 @@ struct LLMClient: Sendable {
 // MARK: - Subscription CLIs
 
 enum CLIRunner {
+    private struct AntigravityResult {
+        var conversationID: String?
+        var response: String?
+        var error: String?
+        var usage: TokenUsage?
+    }
+
     /// Returns the reply and, where the tool reports them, its token counts.
     static func run(provider: Provider, model: String, effort: String, fast: Bool = false, systemPrompt: String, input: String,
                     timeout: TimeInterval = LLMClient.timeout) throws -> (String, TokenUsage?) {
@@ -285,13 +294,14 @@ enum CLIRunner {
         // dir so no project instructions get picked up.
         let work = FileManager.default.temporaryDirectory
             .appendingPathComponent("weft-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: work) }
         let inputURL = work.appendingPathComponent("input.txt")
         let outputURL = work.appendingPathComponent("reply.txt")
 
         var args: [String]
         var stdinText = input
+        let grokSessionID = provider == .grok ? UUID().uuidString : nil
         switch provider {
         case .claude:
             args = [
@@ -328,9 +338,25 @@ enum CLIRunner {
             }
             args.append("-")
         case .gemini:
-            stdinText = combined(systemPrompt, input)
-            args = ["-o", "json"]
-            if !model.isEmpty { args += ["-m", model] }
+            // Use Antigravity's documented streaming-input protocol rather
+            // than -p: argv would expose private messages in ps. Closing stdin
+            // ends the session after the single turn. Pin default mode rather
+            // than letting the user's auto mode apply; in headless operation
+            // approval requests are denied, and slash expansion is disabled.
+            let event = try JSONSerialization.data(withJSONObject: [
+                "event": "user",
+                "message": ["content": combined(systemPrompt, input)],
+            ])
+            stdinText = String(data: event, encoding: .utf8) ?? ""
+            args = [
+                "--mode", "default",
+                "--sandbox",
+                "--disable-slash-commands",
+                "--input-format", "stream-json",
+                "--output-format", "stream-json",
+                "--effort", effort,
+            ]
+            if !model.isEmpty { args += ["--model", model] }
         case .grok:
             args = [
                 "--prompt-file", inputURL.path,
@@ -349,11 +375,28 @@ enum CLIRunner {
                 "--effort", effort,
                 "--cwd", work.path,
             ]
+            if let grokSessionID { args += ["--session-id", grokSessionID] }
             if !model.isEmpty { args += ["-m", model] }
         case .ollama, .lmstudio:
             preconditionFailure("local providers don't use the CLI runner")
         }
         try Data(stdinText.utf8).write(to: inputURL)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: inputURL.path)
+
+        var geminiConversationID: String?
+        defer {
+            // Gemini/Antigravity and Grok save headless conversations by
+            // default. Delete the one-shot copy best-effort; ignore failures
+            // because older CLI versions may not support deletion by ID.
+            if provider == .gemini, let id = geminiConversationID {
+                CLIRunner.deleteProviderSession(executable: exe, arguments: ["conversations", "clean", id, "--yes"], environment: nil, workingDirectory: work)
+            }
+            if provider == .grok, let grokSessionID {
+                var env = ProcessInfo.processInfo.environment
+                for key in provider.keyVariablesToStrip { env.removeValue(forKey: key) }
+                CLIRunner.deleteProviderSession(executable: exe, arguments: ["sessions", "delete", grokSessionID], environment: env, workingDirectory: work)
+            }
+        }
 
         let proc = Process()
         proc.executableURL = exe
@@ -404,6 +447,8 @@ enum CLIRunner {
 
         let out = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let err = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let antigravityResult = provider == .gemini ? parseAntigravityStream(out) : nil
+        geminiConversationID = antigravityResult?.conversationID
         guard proc.terminationStatus == 0 else {
             // Tools print the useful part last; keep the message short.
             let message = (err.isEmpty ? out : err).split(separator: "\n").suffix(4).joined(separator: " ")
@@ -418,7 +463,10 @@ enum CLIRunner {
             let reply = (try? String(contentsOf: outputURL, encoding: .utf8)) ?? out
             return (reply.trimmingCharacters(in: .whitespacesAndNewlines), nil)
         case .gemini:
-            // JSON output keeps status lines out of the answer.
+            if let result = antigravityResult, let response = result.response {
+                return (response.trimmingCharacters(in: .whitespacesAndNewlines), result.usage)
+            }
+            // Older enterprise Gemini CLI output is a single JSON object.
             struct GeminiJSON: Decodable { let response: String? }
             if let data = out.data(using: .utf8),
                let decoded = try? JSONDecoder().decode(GeminiJSON.self, from: data),
@@ -429,6 +477,43 @@ enum CLIRunner {
         default:
             return (out, nil)
         }
+    }
+
+    /// Antigravity stream-json is one event per line. The final `result`
+    /// event carries the answer and cumulative usage; `init` carries the same
+    /// conversation id before the result exists.
+    private static func parseAntigravityStream(_ out: String) -> AntigravityResult? {
+        var conversationID: String?
+        var finalResult: [String: Any]?
+        for line in out.split(separator: "\n") {
+            guard let data = String(line).data(using: .utf8),
+                  let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            if conversationID == nil {
+                conversationID = event["conversation_id"] as? String
+            }
+            if event["event"] as? String == "result",
+               let result = event["result"] as? [String: Any] {
+                finalResult = result
+                conversationID = result["conversation_id"] as? String ?? conversationID
+            }
+        }
+        guard finalResult != nil || conversationID != nil else { return nil }
+        var usage: TokenUsage?
+        if let usageDict = finalResult?["usage"] as? [String: Any] {
+            let cached = usageDict["cache_read_tokens"] as? Int ?? 0
+            let input = usageDict["input_tokens"] as? Int ?? 0
+            usage = TokenUsage(
+                input: max(input - cached, 0),
+                cachedInput: cached,
+                output: usageDict["output_tokens"] as? Int ?? 0
+            )
+        }
+        return AntigravityResult(
+            conversationID: conversationID,
+            response: finalResult?["response"] as? String,
+            error: finalResult?["error"] as? String,
+            usage: usage
+        )
     }
 
     /// `claude -p --output-format json`: {"result": "...", "is_error": false,
@@ -464,11 +549,21 @@ enum CLIRunner {
         return (text, usage)
     }
 
-    /// Gemini CLI JSON: "stats": {"models": {"<model>": {"tokens": {"prompt", "candidates", "cached", ...}}}}.
-    /// Read loosely; nil if the shape isn't there.
+    /// Antigravity print JSON: "usage": {"input_tokens", "cache_read_tokens",
+    /// "output_tokens", "thinking_tokens"}. Also accept the old Gemini CLI
+    /// per-model stats shape for people still on enterprise/licensed versions.
     private static func geminiUsage(_ data: Data) -> TokenUsage? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let stats = root["stats"] as? [String: Any],
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let usage = root["usage"] as? [String: Any] {
+            let cached = usage["cache_read_tokens"] as? Int ?? 0
+            let input = usage["input_tokens"] as? Int ?? 0
+            return TokenUsage(
+                input: max(input - cached, 0),
+                cachedInput: cached,
+                output: usage["output_tokens"] as? Int ?? 0
+            )
+        }
+        guard let stats = root["stats"] as? [String: Any],
               let models = stats["models"] as? [String: Any], !models.isEmpty else { return nil }
         var total = TokenUsage.zero
         for case let model as [String: Any] in models.values {
@@ -482,6 +577,26 @@ enum CLIRunner {
             )
         }
         return total
+    }
+
+    /// Best-effort removal of a provider-side local conversation copy. This
+    /// deliberately uses the provider CLI rather than editing private config
+    /// directories, and never surfaces failures over the actual model result.
+    static func deleteProviderSession(executable: URL, arguments: [String], environment: [String: String]?, workingDirectory: URL) {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.currentDirectoryURL = workingDirectory
+        if let environment { process.environment = environment }
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            let deadline = Date().addingTimeInterval(10)
+            while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+            if process.isRunning { process.terminate() }
+            process.waitUntilExit()
+        } catch {}
     }
 
     private static func combined(_ system: String, _ input: String) -> String {

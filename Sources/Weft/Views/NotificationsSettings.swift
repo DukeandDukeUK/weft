@@ -39,7 +39,7 @@ struct NotificationOptions: View {
         }
         Toggle("Hide message text in notifications", isOn: $settings.notifyHidePreviews)
             .disabled(!settings.notifyBanners)
-        Text("Notifications and follow-up reminders show message text, and macOS can show them on the lock screen. Turn this on to show only “New message” / “Follow-up reminder”, or choose “Show previews: When Unlocked” in Weft's notification settings.")
+        Text("Message text is hidden by default. Turning this off lets notifications and follow-up reminders show message text, which macOS can display on the lock screen; you can also choose “Show previews: When Unlocked” in Weft's notification settings.")
             .scaledFont(.caption)
             .foregroundStyle(.secondary)
         Toggle("Show the number of new messages on Weft's Dock icon", isOn: $settings.dockBadge)

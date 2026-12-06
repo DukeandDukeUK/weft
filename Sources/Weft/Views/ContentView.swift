@@ -192,7 +192,7 @@ struct FirstSortView: View {
         switch p {
         case .claude: return String(localized: "Anthropic (Claude)")
         case .codex: return String(localized: "OpenAI (ChatGPT)")
-        case .gemini: return String(localized: "Google (Gemini)")
+        case .gemini: return String(localized: "Google (Antigravity)")
         case .grok: return String(localized: "xAI (Grok)")
         case .ollama, .lmstudio: return String(localized: "this Mac")
         }

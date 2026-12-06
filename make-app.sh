@@ -102,7 +102,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
     <key>NSAppleEventsUsageDescription</key>
     <string>Weft sends your replies through the Messages app.</string>
     <key>NSContactsUsageDescription</key>
-    <string>Weft shows contact names next to phone numbers so you can find your conversation.</string>
+    <string>Weft shows contact names next to phone numbers so you can find your conversation. If you allow a conversation to be processed by your chosen AI, those display names may be included with the messages sent to it.</string>
     <key>SUFeedURL</key>
     <string>https://github.com/DukeandDukeUK/weft/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key>

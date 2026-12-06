@@ -226,7 +226,9 @@ final class AppSettings {
         self.notifyBanners = d.object(forKey: Keys.notifyBanners) as? Bool ?? true
         self.notifySound = d.string(forKey: Keys.notifySound) ?? "default"
         self.dockBadge = d.object(forKey: Keys.dockBadge) as? Bool ?? true
-        self.notifyHidePreviews = d.bool(forKey: Keys.hidePreviews)
+        // Hide message text in notifications unless the user explicitly opted
+        // into previews; the safer default avoids lock-screen disclosure.
+        self.notifyHidePreviews = d.object(forKey: Keys.hidePreviews) as? Bool ?? true
         self.codexFast = d.bool(forKey: Keys.codexFast)
         self.consentedChats = Set((d.stringArray(forKey: Keys.consented) ?? []).compactMap(Int64.init))
         self.consents = (d.dictionary(forKey: Keys.consents) as? [String: [String]]) ?? [:]
@@ -272,6 +274,27 @@ final class AppSettings {
     func effectiveModel(for provider: Provider) -> String {
         let chosen = model(for: provider)
         return chosen.isEmpty ? RecommendationStore.shared.recommendedModel(for: provider) : chosen
+    }
+
+    /// Older versions had no "automatic" model choice: picking the recommended
+    /// cloud model stored its exact ID, pinning it. Move those cloud choices
+    /// back to automatic once. Local models stay pinned because a newly
+    /// recommended model may not be downloaded yet.
+    func unpinLegacyRecommendedCloudModelsOnce() {
+        let key = "weft.unpinnedRecommendedCloudModels"
+        guard !defaults.bool(forKey: key) else { return }
+        defaults.set(true, forKey: key)
+        var changed = false
+        for provider in Provider.allCases where !provider.isLocal {
+            let current = RecommendationStore.shared.recommendedModel(for: provider)
+            let builtIn = RecommendationStore.builtIn.entry(provider)?.recommended ?? ""
+            let pinned = model(for: provider)
+            if !pinned.isEmpty, pinned == current || pinned == builtIn || pinned == provider.defaultModel {
+                models[provider.rawValue] = ""
+                changed = true
+            }
+        }
+        if changed { defaults.set(models, forKey: Keys.models) }
     }
 
     /// Nil when no provider is set up yet.

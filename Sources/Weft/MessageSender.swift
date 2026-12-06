@@ -131,9 +131,10 @@ struct MessageSender: Sendable {
 
     static func stage(_ file: URL) throws -> URL {
         let folder = stagingFolder.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let copy = folder.appending(path: file.lastPathComponent)
         try FileManager.default.copyItem(at: file, to: copy)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
         return copy
     }
 
