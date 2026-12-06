@@ -347,7 +347,7 @@ enum CLIRunner {
                 "event": "user",
                 "message": ["content": combined(systemPrompt, input)],
             ])
-            stdinText = String(data: event, encoding: .utf8) ?? ""
+            stdinText = (String(data: event, encoding: .utf8) ?? "") + "\n"
             args = [
                 "--mode", "default",
                 "--sandbox",
