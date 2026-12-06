@@ -22,7 +22,7 @@ enum SegmentationCache {
 
     private static func directory() throws -> URL {
         if let dir = directoryOverride {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             return dir
         }
         let base = try FileManager.default.url(
@@ -32,7 +32,8 @@ enum SegmentationCache {
             create: true
         )
         let dir = base.appending(path: "Weft", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         return dir
     }
 
@@ -64,6 +65,7 @@ enum SegmentationCache {
         let url = try fileURL(chatId: chatId)
         let data = try JSONEncoder().encode(analysis)
         try data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     static func isFresh(_ cached: CachedAnalysis, messageCount: Int, newestRowId: Int64) -> Bool {
