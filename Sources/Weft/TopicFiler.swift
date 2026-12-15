@@ -204,7 +204,8 @@ struct TopicFiler: Sendable {
                 createdDate: now,
                 sourceMessageId: $0.message.flatMap { newMessages.indices.contains($0) ? newMessages[$0].id : nil },
                 owner: LoopOwner.parse($0.owner),
-                dueDate: DueDateParser.parse($0.due)
+                dueDate: DueDateParser.parse($0.due),
+                dueIsSuggested: DueDateParser.parse($0.due) != nil ? true : nil
             )
         }.filter { !$0.title.isEmpty }
         var mine: [OpenLoop] = []
@@ -217,7 +218,8 @@ struct TopicFiler: Sendable {
             var text = newMessages[i].text.replacingOccurrences(of: "\n", with: " ")
             if text.count > 200 { text = String(text.prefix(200)) + "…" }
             mine.append(OpenLoop(id: UUID(), title: title, detail: String(localized: "You said: \u{201C}\(text)\u{201D}"), status: .open,
-                                 createdDate: now, sourceMessageId: id, owner: .me, dueDate: DueDateParser.parse(p.due)))
+                                 createdDate: now, sourceMessageId: id, owner: .me, dueDate: DueDateParser.parse(p.due),
+                                 dueIsSuggested: DueDateParser.parse(p.due) != nil ? true : nil))
         }
         loops += mine
         var resolved: [UUID] = []

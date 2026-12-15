@@ -65,6 +65,10 @@ final class WeftViewModel {
     }
     var topics: [Topic] = []
     var loops: [OpenLoop] = []
+    /// Follow-ups of the conversations that aren't open, as last saved.
+    var savedLoops: [Int64: [OpenLoop]] = [:]
+    /// Your messages in the open conversation that Messages couldn't send.
+    private(set) var failedSends: Set<Int64> = []
 
     // UI state
     var sidebarSelection: SidebarSelection? = .all {
@@ -148,6 +152,8 @@ final class WeftViewModel {
     /// The open conversation couldn't be read: nothing is polled, sorted or
     /// saved for it until it loads.
     private var loadFailed = false
+    /// This conversation is open and loaded, so `loops` is the truth for it.
+    func isLive(_ chat: Int64) -> Bool { chat == settings.selectedChatRowID && !isLoading && !loadFailed }
     private var autoSortTask: Task<Void, Never>?
     private(set) var lastSeenRowID: Int64 = 0
     /// Newest reaction row applied (reactions are separate rows in chat.db).
@@ -243,6 +249,7 @@ final class WeftViewModel {
             drafts = Dictionary(uniqueKeysWithValues: saved.compactMap { k, v in Int64(k).map { ($0, v) } })
         }
         background.onChange = { [weak self] in self?.updateBadge() }
+        background.onFiled = { [weak self] chat in self?.reloadSavedLoops(chat) }
         background.conversationName = { [weak self] id in
             self?.chats.first { $0.id == id }.map { ContactNames.shared.shortDisplay($0.participants) } ?? "Messages"
         }
@@ -277,6 +284,7 @@ final class WeftViewModel {
             dbMissing = true
             return
         }
+        reloadAllSavedLoops()
         do {
             chats = try await reader.listChats()
             // Don't announce messages that were already there at launch.
@@ -324,6 +332,9 @@ final class WeftViewModel {
         if let leaving = settings.selectedChatRowID, case .topic(let id)? = sidebarSelection {
             lastTopicByChat[leaving] = id
         }
+        if let leaving = settings.selectedChatRowID { reloadSavedLoops(leaving) }
+        reloadSavedLoops(chat.id)
+        failedSends = []
         returnTopicID = lastTopicByChat[chat.id]
         backgroundPhoto = nil
         backgroundIsDark = nil
@@ -360,6 +371,8 @@ final class WeftViewModel {
             settings.markViewed(chat: chat.id, through: messages.map(\.id).max() ?? 0)
             lastReactionRowID = 0
             await applyNewReactions(chatRowID: chat.id)
+            guard mySession == session else { return }
+            await checkFailedSends(chatRowID: chat.id)
             guard mySession == session else { return }
             pendingMessageIDs = []
             provisionalTopic = [:]
@@ -486,6 +499,10 @@ final class WeftViewModel {
             guard mySession == session else { return }
             // Reactions can arrive on their own, after the message they're on.
             await applyNewReactions(chatRowID: chatId)
+            guard mySession == session else { return }
+            // A failure shows up a while after the message itself, and goes
+            // away again if it's re-sent from Messages.
+            await checkFailedSends(chatRowID: chatId)
             guard mySession == session else { return }
             guard !fresh.isEmpty else { return }
             let unfiled = fileIntoActiveThread(fresh)
@@ -1204,6 +1221,7 @@ final class WeftViewModel {
         settings.forgetConversation(id)
         drafts[id] = nil
         attachments[id] = nil
+        savedLoops[id] = nil
         // Its reminders go too.
         Notifier.shared.syncReminders(loops: [], chat: id, conversationName: "", settings: settings)
         background.markRead(id)
@@ -1219,6 +1237,13 @@ final class WeftViewModel {
             messages = []; topics = []; loops = []
             showChatPicker = true
         }
+    }
+
+    private func checkFailedSends(chatRowID: Int64) async {
+        let mySession = session
+        guard let failed = try? await reader.fetchFailedSends(chatRowID: chatRowID),
+              mySession == session, failed != failedSends else { return }
+        failedSends = failed
     }
 
     // MARK: - Reactions

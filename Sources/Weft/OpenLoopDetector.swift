@@ -53,7 +53,8 @@ struct OpenLoopDetector: Sendable {
                     createdDate: now,
                     sourceMessageId: dto.message.flatMap { numbered.indices.contains($0) ? numbered[$0].id : nil },
                     owner: LoopOwner.parse(dto.owner),
-                    dueDate: DueDateParser.parse(dto.due)
+                    dueDate: DueDateParser.parse(dto.due),
+                    dueIsSuggested: DueDateParser.parse(dto.due) != nil ? true : nil
                 )
             }
             .filter { !$0.title.isEmpty }

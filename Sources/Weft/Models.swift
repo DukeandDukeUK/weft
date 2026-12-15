@@ -165,6 +165,9 @@ struct OpenLoop: Identifiable, Sendable, Hashable, Codable {
     var owner: LoopOwner? = nil
     /// When it's due (a reminder fires then).
     var dueDate: Date? = nil
+    /// The AI suggested the due date and you haven't confirmed or changed
+    /// it (nil: yours, or from before Weft kept track).
+    var dueIsSuggested: Bool? = nil
     /// Hidden from the active list until then (a reminder fires then).
     var snoozedUntil: Date? = nil
 
@@ -211,6 +214,8 @@ enum DueDateParser {
 
 enum SidebarSelection: Hashable {
     case all
+    /// Every conversation's follow-ups in one list.
+    case followUps
     case topic(UUID)
     case loop(UUID)
 }

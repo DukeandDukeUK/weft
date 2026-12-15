@@ -138,7 +138,7 @@ struct LinkPreviewCard: View {
         .accessibilityAddTraits(.isLink)
         .task(id: link.imagePath) {
             guard let path = link.imagePath else { return }
-            image = await Task.detached { NSImage(contentsOfFile: path) }.value
+            image = await LinkImage.load(path: path, width: 300, scale: NSScreen.main?.backingScaleFactor ?? 2)
         }
     }
 }

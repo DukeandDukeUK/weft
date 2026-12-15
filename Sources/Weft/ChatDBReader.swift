@@ -180,7 +180,7 @@ actor ChatDBReader {
     /// Disk Access the Messages folder can't even be listed, which would
     /// otherwise look like a missing database.
     func checkAccess() -> Access {
-        let folder = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Messages")
+        let folder = (dbPath as NSString).deletingLastPathComponent
         do {
             _ = try FileManager.default.contentsOfDirectory(atPath: folder)
         } catch let error as NSError {
@@ -269,7 +269,8 @@ actor ChatDBReader {
     /// - Parameters:
     ///   - upTo: when set, only messages with ROWID up to and including this.
     ///   - newest: when set, only the newest N matching messages (still returned oldest first).
-    func fetchMessages(chatRowID: Int64, after: Int64? = nil, upTo: Int64? = nil, newest: Int? = nil) throws -> [ChatMessage] {
+    ///   - oldest: when set (and `newest` isn't), only the oldest N.
+    func fetchMessages(chatRowID: Int64, after: Int64? = nil, upTo: Int64? = nil, newest: Int? = nil, oldest: Int? = nil) throws -> [ChatMessage] {
         var sql = """
             SELECT m.ROWID, m.text, m.attributedBody, m.is_from_me, m.date,
                    COALESCE(h.id, ''), m.cache_has_attachments, m.guid
@@ -287,6 +288,7 @@ actor ChatDBReader {
             sql += " ORDER BY m.date DESC, m.ROWID DESC LIMIT ?"
         } else {
             sql += " ORDER BY m.date ASC, m.ROWID ASC"
+            if oldest != nil { sql += " LIMIT ?" }
         }
 
         if testDelay > 0 { Thread.sleep(forTimeInterval: testDelay) }
@@ -295,7 +297,7 @@ actor ChatDBReader {
             sqlite3_bind_int64(stmt, i, chatRowID); i += 1
             if let after { sqlite3_bind_int64(stmt, i, after); i += 1 }
             if let upTo { sqlite3_bind_int64(stmt, i, upTo); i += 1 }
-            if let newest { sqlite3_bind_int64(stmt, i, Int64(newest)) }
+            if let limit = newest ?? oldest { sqlite3_bind_int64(stmt, i, Int64(limit)) }
         }) { stmt in
             let rowID = columnInt64(stmt, 0)
             var text = columnString(stmt, 1)
@@ -462,6 +464,21 @@ actor ChatDBReader {
              WHERE cmj.chat_id = ? AND m.associated_message_guid IS NULL
             """
         return try query(sql, bind: { sqlite3_bind_int64($0, 1, chatRowID) }) { columnInt64($0, 0) }.first ?? 0
+    }
+
+    /// Messages of yours that Messages itself recorded as failed: it noted an
+    /// error, and the message was neither sent nor delivered. "Not marked
+    /// delivered" alone means nothing (texts, and a phone that's off), so
+    /// that never counts.
+    func fetchFailedSends(chatRowID: Int64) throws -> Set<Int64> {
+        Set(try query("""
+            SELECT m.ROWID
+              FROM message m
+              JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
+             WHERE cmj.chat_id = ? AND m.is_from_me = 1 AND m.associated_message_guid IS NULL
+               AND COALESCE(m.error, 0) != 0
+               AND COALESCE(m.is_sent, 0) = 0 AND COALESCE(m.is_delivered, 0) = 0
+            """, bind: { sqlite3_bind_int64($0, 1, chatRowID) }) { columnInt64($0, 0) })
     }
 
     /// Incoming messages (not yours, not reactions) newer than `after` — the

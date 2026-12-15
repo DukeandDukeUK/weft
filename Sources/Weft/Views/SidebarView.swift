@@ -21,6 +21,17 @@ struct SidebarView: View {
 
     var body: some View {
         List(selection: $chatSelection) {
+            // What's open across every conversation.
+            Section {
+                SidebarRow(isSelected: viewModel.sidebarSelection == .followUps,
+                           action: { viewModel.sidebarSelection = .followUps }) {
+                    Label("All Follow-ups", systemImage: "checklist")
+                    Spacer()
+                    // Snoozed ones aren't counted, as in the list itself.
+                    CountText(count: FollowUps.list(viewModel.allFollowUps, filter: .all).count)
+                }
+            }
+
             // Every added conversation, in your order (drag to reorder, or
             // right-click → Move Up / Move Down).
             // Right-click a conversation for more options.
@@ -173,14 +184,10 @@ struct SidebarView: View {
                                 // How many messages, when there are any.
                                 CountText(count: topic.messageIds.count)
                             }
-                            if !topic.summary.isEmpty {
-                                Text(topic.summary)
-                                    .scaledFont(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                            }
                         }
                     }
+                    // The summary is in the header once the topic is open.
+                    .hoverCard(topic.summary)
                     .contextMenu {
                         Button("Rename…") {
                             renameText = topic.title
@@ -287,13 +294,24 @@ struct SidebarView: View {
         // Clicking a conversation selects it in the list; open it. And keep
         // the list in step when a conversation opens some other way (⌘1–9,
         // a search result, removing the open one).
-        .onAppear { chatSelection = viewModel.settings.selectedChatRowID }
+        .onAppear { chatSelection = viewModel.sidebarSelection == .followUps ? nil : viewModel.settings.selectedChatRowID }
         .onChange(of: chatSelection) { _, id in
-            guard let id, id != viewModel.settings.selectedChatRowID,
-                  let chat = viewModel.followedChats.first(where: { $0.id == id }) else { return }
+            guard let id else { return }
+            // Back from All Follow-ups to the conversation that's open.
+            if id == viewModel.settings.selectedChatRowID {
+                if viewModel.sidebarSelection == .followUps { viewModel.sidebarSelection = .all }
+                return
+            }
+            guard let chat = viewModel.followedChats.first(where: { $0.id == id }) else { return }
             Task { await viewModel.selectChat(chat) }
         }
         .onChange(of: viewModel.settings.selectedChatRowID) { _, id in
+            if chatSelection != id { chatSelection = id }
+        }
+        // While All Follow-ups is showing no conversation is selected, so a
+        // click on any of them (the open one too) goes there.
+        .onChange(of: viewModel.sidebarSelection) { _, selection in
+            let id = selection == .followUps ? nil : viewModel.settings.selectedChatRowID
             if chatSelection != id { chatSelection = id }
         }
         .alert("Rename Topic", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -353,10 +371,8 @@ struct SidebarView: View {
             Label {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(loop.title).lineLimit(2)
-                    if loop.status == .open, let due = loop.dueDate {
-                        Text(loop.isOverdue(at: now)
-                             ? String(localized: "Overdue · \(due.formatted(.dateTime.month(.abbreviated).day()))")
-                             : String(localized: "Due \(due.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))"))
+                    if let due = loop.dueText(at: now) {
+                        Text(due)
                             .labelFont(.caption2)
                             .foregroundStyle(loop.isOverdue(at: now) ? Color.red : Color.secondary)
                     }
@@ -377,7 +393,9 @@ struct SidebarView: View {
         if isOpen, !viewModel.topics.isEmpty {
             return ConversationCounts(topics: viewModel.topics.count, followUps: viewModel.openLoopCount)
         }
-        return savedCounts[chat.id]
+        return savedCounts[chat.id].map {
+            ConversationCounts(topics: $0.topics, followUps: viewModel.followUps(in: chat.id).filter { $0.status == .open }.count)
+        }
     }
 
     private func chatTitle(_ chat: ChatInfo) -> String {

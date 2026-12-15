@@ -369,6 +369,8 @@ final class WeftTests: XCTestCase {
         }
         // Messages' read marker (everything starts unread).
         sqlite3_exec(db, "ALTER TABLE message ADD COLUMN is_read INTEGER DEFAULT 0", nil, nil, nil)
+        // How sending went: everything went out, nothing confirmed delivered.
+        sqlite3_exec(db, "ALTER TABLE message ADD COLUMN error INTEGER DEFAULT 0; ALTER TABLE message ADD COLUMN is_sent INTEGER DEFAULT 1; ALTER TABLE message ADD COLUMN is_delivered INTEGER DEFAULT 0", nil, nil, nil)
         return path
     }
 
@@ -1562,7 +1564,7 @@ final class WeftTests: XCTestCase {
         await vm.selectChat(ChatInfo(id: a, participants: "x", messageCount: 1, lastDate: nil, lastSnippet: nil))
         var db: OpaquePointer?
         sqlite3_open(path, &db)
-        sqlite3_exec(db, "INSERT INTO message VALUES (3, 'new in A', NULL, 0, 3000000000, 1, 0, 'guid-3', NULL, 0, NULL, 0); INSERT INTO chat_message_join VALUES (\(a), 3);", nil, nil, nil)
+        sqlite3_exec(db, "INSERT INTO message (ROWID, text, is_from_me, date, handle_id, cache_has_attachments, guid) VALUES (3, 'new in A', 0, 3000000000, 1, 0, 'guid-3'); INSERT INTO chat_message_join VALUES (\(a), 3);", nil, nil, nil)
         sqlite3_close(db)
         vm.reader = ChatDBReader(path: path, testReactionDelay: 0.5)
         let poll = Task { await vm.pollOnce() }
@@ -1573,6 +1575,329 @@ final class WeftTests: XCTestCase {
         await poll.value
         XCTAssertEqual(vm.topics.map(\.messageIds), [[2]], "A's message landed in B's topic")
         XCTAssertFalse(vm.pendingMessageIDs.contains(3))
+    }
+
+    // MARK: - 0.4.21 follow-ups across conversations
+
+    private func run(_ path: String, _ sql: String) {
+        var db: OpaquePointer?
+        sqlite3_open(path, &db)
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+    }
+
+    private func loop(_ title: String, owner: LoopOwner = .them, due: Date? = nil, snoozed: Date? = nil,
+                      status: LoopStatus = .open, source: Int64? = nil) -> OpenLoop {
+        OpenLoop(id: UUID(), title: title, detail: "", status: status, createdDate: Date(timeIntervalSince1970: 1_000),
+                 sourceMessageId: source, owner: owner, dueDate: due, snoozedUntil: snoozed)
+    }
+
+    /// A is open with one follow-up, B isn't and has one.
+    private func followUpsVM(a: Int64, b: Int64) async throws -> (WeftViewModel, OpenLoop, OpenLoop, () -> Void) {
+        let path = try fixtureDB([(1, a, "from A", nil, false), (2, b, "before", nil, true), (3, b, "send the form", nil, false),
+                                  (4, b, "after", nil, true), (5, b, "later", nil, true), (6, b, "much later", nil, true)])
+        let la = loop("A thing", source: 1), lb = loop("B thing", owner: .me, source: 3)
+        try SegmentationCache.save(CachedAnalysis(messageCount: 1, newestRowId: 1, generatedAt: Date(),
+            topics: [Topic(id: UUID(), title: "TA", summary: "s", messageIds: [1])], loops: [la]), chatId: a)
+        try SegmentationCache.save(CachedAnalysis(messageCount: 5, newestRowId: 6, generatedAt: Date(),
+            topics: [Topic(id: UUID(), title: "TB", summary: "s", messageIds: [2, 3, 4, 5, 6])], loops: [lb]), chatId: b)
+        let vm = WeftViewModel()
+        let s = vm.settings
+        let before = (s.followedChats, s.selectedChatRowID, s.selectedHandleId)
+        vm.reader = ChatDBReader(path: path)
+        vm.background.reader = vm.reader
+        vm.chats = [ChatInfo(id: a, participants: "x", messageCount: 1, lastDate: nil, lastSnippet: nil),
+                    ChatInfo(id: b, participants: "y", messageCount: 5, lastDate: nil, lastSnippet: nil)]
+        s.followedChats = [a, b]
+        vm.reloadAllSavedLoops()
+        await vm.selectChat(vm.chats[0])
+        return (vm, la, lb, { s.followedChats = before.0; s.selectedChatRowID = before.1; s.selectedHandleId = before.2 })
+    }
+
+    func testFollowUpFiltersAndOrder() {
+        let now = Date(timeIntervalSince1970: 2_000_000)
+        let day: TimeInterval = 86_400
+        let items = [loop("undated", owner: .me), loop("next month", due: now + 30 * day), loop("overdue", owner: .me, due: now - 3 * day),
+                     loop("soon", due: now + 2 * day), loop("asleep", snoozed: now + day), loop("done", status: .resolved)]
+            .map { FollowUpItem(chat: 1, loop: $0) }
+        func titles(_ f: FollowUpFilter, snoozed: Bool = false) -> [String] {
+            FollowUps.list(items, filter: f, snoozed: snoozed, now: now).map(\.loop.title)
+        }
+        XCTAssertEqual(titles(.all), ["overdue", "soon", "next month", "undated"])
+        XCTAssertEqual(titles(.owed), ["overdue", "undated"])
+        XCTAssertEqual(titles(.waiting), ["soon", "next month"])
+        XCTAssertEqual(titles(.dueSoon), ["overdue", "soon"])
+        XCTAssertEqual(titles(.all, snoozed: true), ["asleep"])
+    }
+
+    // Done on a conversation that isn't open: saved there, and Undo works.
+    func testFollowUpChangesInAnotherConversation() async throws {
+        let (vm, la, lb, restore) = try await followUpsVM(a: 9_901, b: 9_902)
+        defer { restore() }
+        XCTAssertEqual(Set(vm.allFollowUps.map(\.loop.title)), ["A thing", "B thing"])
+        func savedB() -> LoopStatus? { SegmentationCache.load(chatId: 9_902)?.loops.first?.status }
+        let undoManager = UndoManager()
+        undoManager.groupsByEvent = false
+        undoManager.beginUndoGrouping()
+        let undo = try XCTUnwrap(vm.changeFollowUp(FollowUpItem(chat: 9_902, loop: lb), "Done", undoManager: undoManager) { $0.status = .resolved })
+        undoManager.endUndoGrouping()
+        XCTAssertEqual(savedB(), .resolved)
+        XCTAssertEqual(SegmentationCache.load(chatId: 9_902)?.topics.count, 1, "its topics are untouched")
+        XCTAssertEqual(vm.loops, [la], "the open conversation is untouched")
+        undoManager.undo()
+        XCTAssertEqual(savedB(), .open)
+        undoManager.redo()
+        XCTAssertEqual(savedB(), .resolved)
+        undo()
+        XCTAssertEqual(savedB(), .open)
+        // Changed since? An old undo leaves it alone.
+        let stale = try XCTUnwrap(vm.changeFollowUp(FollowUpItem(chat: 9_902, loop: lb), "Done", undoManager: nil) { $0.status = .resolved })
+        vm.changeFollowUp(FollowUpItem(chat: 9_902, loop: lb), "Reassign", undoManager: nil) { $0.owner = .them }
+        stale()
+        XCTAssertEqual(savedB(), .resolved, "an old undo overwrote a newer change")
+        // The open conversation's go through its live list.
+        vm.changeFollowUp(FollowUpItem(chat: 9_901, loop: la), "Done", undoManager: nil) { $0.status = .resolved }
+        XCTAssertEqual(vm.loops.first?.status, .resolved)
+        XCTAssertEqual(SegmentationCache.load(chatId: 9_901)?.loops.first?.status, .resolved)
+    }
+
+    // The message a follow-up came from, with a few around it; and opening it.
+    func testFollowUpSourceMessage() async throws {
+        let (vm, _, lb, restore) = try await followUpsVM(a: 9_903, b: 9_904)
+        defer { restore() }
+        let item = FollowUpItem(chat: 9_904, loop: lb)
+        let excerpt = try await vm.excerpt(for: item)
+        XCTAssertEqual(excerpt.map(\.id), [2, 3, 4, 5])
+        vm.sidebarSelection = .followUps
+        await vm.showSource(of: item)
+        XCTAssertEqual(vm.settings.selectedChatRowID, 9_904)
+        XCTAssertEqual(vm.jumpToMessageID, 3)
+        XCTAssertNotEqual(vm.sidebarSelection, .followUps)
+        XCTAssertEqual(Set(vm.allFollowUps.map(\.loop.title)), ["A thing", "B thing"], "the one just left still lists its own")
+        XCTAssertFalse(vm.allFollowUps.contains { $0.chat == 9_903 && $0.loop.title == "B thing" })
+    }
+
+    // Done while that conversation is being sorted in the background: the
+    // sort's older copy must not bring it back.
+    func testFollowUpDoneDuringBackgroundSortStays() async throws {
+        let (vm, _, lb, restore) = try await followUpsVM(a: 9_905, b: 9_906)
+        defer { restore(); vm.settings.provider = .claude }
+        vm.settings.provider = .ollama
+        vm.settings.setModel("test-model", for: .ollama)
+        vm.settings.grantConsent(9_906)
+        var saved = try XCTUnwrap(SegmentationCache.load(chatId: 9_906))
+        saved.newestRowId = 5
+        saved.topics[0].messageIds = [2, 3, 4, 5]
+        try SegmentationCache.save(saved, chatId: 9_906)
+        LLMClient.testResponder = { _, _ in
+            try await Task.sleep(nanoseconds: 300_000_000)
+            return #"{"assignments":[{"start":0,"end":0,"topic":0}],"newLoops":[],"resolvedLoops":[]}"#
+        }
+        vm.background.reminderSync = { _, _, _, _ in }
+        let pass = Task { await vm.background.run(settings: vm.settings) { 9_905 } }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNotNil(vm.changeFollowUp(FollowUpItem(chat: 9_906, loop: lb), "Done", undoManager: nil) { $0.status = .resolved })
+        await pass.value
+        XCTAssertEqual(SegmentationCache.load(chatId: 9_906)?.loops.first?.status, .resolved)
+    }
+
+    // MARK: - 0.4.21 dates the AI suggested
+
+    func testSuggestedDatesAreMarked() throws {
+        let raw = #"{"assignments":[{"start":0,"end":0,"topic":0}],"newLoops":[{"title":"Form","detail":"","message":0,"owner":"me","due":"2099-01-01"},{"title":"Call","detail":"","message":0,"owner":"them"}],"resolvedLoops":[]}"#
+        let result = try TopicFiler.parse(raw, newMessages: [msg(1)], topics: [Topic(id: UUID(), title: "T", summary: "", messageIds: [0])], openLoops: [])
+        var form = try XCTUnwrap(result.newLoops.first { $0.title == "Form" })
+        XCTAssertEqual(form.dueIsSuggested, true)
+        XCTAssertNil(result.newLoops.first { $0.title == "Call" }?.dueIsSuggested, "no date, nothing suggested")
+        XCTAssertTrue(form.dueText()?.contains("suggested") ?? false)
+        XCTAssertNotNil(Notifier.reminderDate(for: form), "a suggested date still reminds")
+        form.dueIsSuggested = nil
+        XCTAssertFalse(form.dueText()?.contains("suggested") ?? true)
+        // Saved by an earlier version: no mark, and it still loads.
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(form)) as? [String: Any])
+        json["dueIsSuggested"] = nil
+        XCTAssertNil(try JSONDecoder().decode(OpenLoop.self, from: JSONSerialization.data(withJSONObject: json)).dueIsSuggested)
+    }
+
+    // MARK: - 0.4.21 not delivered
+
+    func testOnlyRealFailuresAreNotDelivered() async throws {
+        let chat: Int64 = 9_907
+        let path = try fixtureDB((1...6).map { (Int64($0), chat, "m\($0)", nil, $0 != 5) })
+        run(path, """
+            UPDATE message SET error = 4, is_sent = 0 WHERE ROWID = 2;                     -- failed
+            UPDATE message SET error = 4, is_sent = 1 WHERE ROWID = 3;                     -- error, but it went out
+            UPDATE message SET error = 3, is_sent = 0, is_delivered = 1 WHERE ROWID = 4;   -- error, but delivered
+            UPDATE message SET error = 4, is_sent = 0 WHERE ROWID = 5;                     -- not yours
+            UPDATE message SET is_sent = 0 WHERE ROWID = 6;                                -- still sending
+            """)
+        let vm = WeftViewModel()
+        let s = vm.settings
+        let before = (s.followedChats, s.selectedChatRowID, s.selectedHandleId)
+        defer { s.followedChats = before.0; s.selectedChatRowID = before.1; s.selectedHandleId = before.2 }
+        vm.reader = ChatDBReader(path: path)
+        vm.background.reader = vm.reader
+        await vm.selectChat(ChatInfo(id: chat, participants: "x", messageCount: 6, lastDate: nil, lastSnippet: nil))
+        XCTAssertEqual(vm.failedSends, [2])
+        // Sent again from Messages, and the last one fails.
+        run(path, "UPDATE message SET error = 0, is_sent = 1 WHERE ROWID = 2; UPDATE message SET error = 25 WHERE ROWID = 6;")
+        await vm.pollOnce()
+        XCTAssertEqual(vm.failedSends, [6])
+    }
+
+    // MARK: - 0.4.21 link pictures
+
+    func testLinkPicturesAreShrunk() throws {
+        func picture(_ w: Int, _ h: Int) throws -> String {
+            let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4,
+                                                     hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            let file = scratch.appendingPathComponent("\(w)x\(h).png")
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: file)
+            return file.path
+        }
+        func size(_ w: Int, _ h: Int) throws -> [Int] {
+            let rep = try XCTUnwrap(LinkImage.decode(path: try picture(w, h), pixelWidth: 600)?.representations.first)
+            return [rep.pixelsWide, rep.pixelsHigh]
+        }
+        XCTAssertEqual(try size(3000, 1500), [600, 300])
+        XCTAssertEqual(try size(1500, 3000), [600, 1200], "a tall one keeps its width")
+        XCTAssertEqual(try size(200, 100), [200, 100], "a small one isn't enlarged")
+        XCTAssertNil(LinkImage.decode(path: "/nonexistent.png", pixelWidth: 600))
+    }
+
+    // MARK: - 0.4.21 permissions and no AI
+
+    // No AI set up: reading and replying work, and nothing is sent to an AI.
+    func testWorksWithoutAnAI() async throws {
+        let (vm, restore) = sendingVM(a: 9_908, b: 9_909)
+        defer { restore(); vm.settings.provider = .claude }
+        vm.settings.provider = nil
+        vm.settings.selectedChatRowID = nil
+        var calls = 0
+        LLMClient.testResponder = { _, _ in calls += 1; return "[]" }
+        vm.reader = ChatDBReader(path: try fixtureDB([(1, 9_908, "hi", nil, false), (2, 9_908, "hello", nil, true)]))
+        vm.background.reader = vm.reader
+        await vm.selectChat(vm.chats[0])
+        XCTAssertEqual(vm.messages.count, 2)
+        // Sorting only asks (the question says no AI is chosen).
+        await vm.analyze()
+        XCTAssertEqual(vm.firstSortRequest?.id, 9_908)
+        var sent: [String] = []
+        MessageSender.testDelivery = { p, _ in sent.append(Self.label(p)) }
+        let ok = await vm.send("still works")
+        XCTAssertTrue(ok)
+        XCTAssertEqual(sent, ["still works"])
+        XCTAssertEqual(calls, 0)
+        XCTAssertFalse(vm.isAnalyzing)
+    }
+
+    // Full Disk Access denied, turned off later, and back on.
+    func testDiskAccessDeniedAndRevoked() async throws {
+        let (vm, la, _, restore) = try await followUpsVM(a: 9_910, b: 9_911)
+        defer { restore() }
+        let folder = scratch.appendingPathComponent("protected")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let path = folder.appendingPathComponent("chat.db").path
+        try FileManager.default.moveItem(atPath: try fixtureDB([(1, 9_910, "from A", nil, false)]), toPath: path)
+        let reader = ChatDBReader(path: path)
+        func allow(_ yes: Bool) throws {
+            try FileManager.default.setAttributes([.posixPermissions: yes ? 0o700 : 0o000], ofItemAtPath: folder.path)
+        }
+        defer { try? allow(true) }
+        var access = await reader.checkAccess()
+        guard case .ok = access else { return XCTFail("readable to begin with") }
+        try allow(false)
+        access = await reader.checkAccess()
+        guard case .noPermission = access else { return XCTFail("denied should ask for Full Disk Access, not say Messages is missing") }
+        // Turned off while a conversation is open: what's there stays.
+        let revision = SegmentationCache.revision(chatId: 9_910)
+        vm.reader = reader
+        await vm.pollOnce()
+        XCTAssertEqual(vm.messages.map(\.id), [1])
+        XCTAssertEqual(vm.loops, [la])
+        // Reopened without access: an error, and nothing saved is lost.
+        await vm.selectChat(vm.chats[1])
+        XCTAssertNotNil(vm.notice)
+        XCTAssertTrue(vm.messages.isEmpty)
+        XCTAssertEqual(Set(vm.allFollowUps.map(\.loop.title)), ["A thing", "B thing"], "saved follow-ups are still listed")
+        await vm.selectChat(vm.chats[0])
+        XCTAssertEqual(SegmentationCache.revision(chatId: 9_910), revision)
+        // Back on: Retry loads it.
+        try allow(true)
+        vm.noticeAction?.run()
+        for _ in 0..<40 where vm.messages.isEmpty { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(vm.messages.map(\.id), [1])
+        XCTAssertEqual(vm.loops, [la])
+    }
+
+    // Permission to control Messages denied: the reply comes back, with how
+    // to fix it; once allowed, it goes out once.
+    func testMessagesControlDenied() async {
+        let (vm, restore) = sendingVM(a: 9_912, b: 9_913)
+        defer { restore() }
+        var allowed = false
+        var sent: [String] = []
+        MessageSender.testDelivery = { p, _ in
+            guard allowed else { throw MessageSender.SendError.automationDenied }
+            sent.append(Self.label(p))
+        }
+        vm.currentDraft = "hello"
+        await vm.submitDraft()?.value
+        XCTAssertEqual(vm.currentDraft, "hello")
+        XCTAssertTrue(vm.notice?.contains("Automation") ?? false)
+        allowed = true
+        await vm.submitDraft()?.value
+        XCTAssertEqual(sent, ["hello"])
+        XCTAssertEqual(vm.currentDraft, "")
+    }
+
+    // MARK: - 0.4.21 topic summary on hover
+
+    // Stays for as long as the pointer rests on the row (a macOS tooltip
+    // hides itself), and goes when the pointer leaves or the row does.
+    func testHoverCardStaysUntilThePointerLeaves() async throws {
+        let saved = (HoverCardView.delay, HoverCardView.pointer, HoverCardView.appIsActive)
+        defer { (HoverCardView.delay, HoverCardView.pointer, HoverCardView.appIsActive) = saved }
+        let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 300, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.orderOut(nil) }
+        let row = HoverCardView(frame: NSRect(x: 0, y: 100, width: 300, height: 40))
+        row.text = "What this topic is about"
+        window.contentView?.addSubview(row)
+        window.orderFront(nil)
+        let onRow = window.convertPoint(toScreen: NSPoint(x: 150, y: 120)), offRow = window.convertPoint(toScreen: NSPoint(x: 150, y: 20))
+        var at = onRow
+        HoverCardView.delay = 0.05
+        HoverCardView.pointer = { at }
+        HoverCardView.appIsActive = { true }
+        func wait(_ s: Double) async throws { try await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+        row.begin()
+        try await wait(0.3)
+        XCTAssertTrue(row.isShowing)
+        XCTAssertEqual(row.panel?.ignoresMouseEvents, true, "it must never take a click from the row")
+        XCTAssertEqual(row.panel?.frame.maxY, window.convertPoint(toScreen: NSPoint(x: 0, y: 140)).y, "level with the top of the row")
+        try await wait(15)
+        XCTAssertTrue(row.isShowing, "it went away by itself")
+        at = offRow                                   // moved away
+        try await wait(0.4)
+        XCTAssertFalse(row.isShowing)
+        // Only passing over: never shown.
+        at = onRow; row.begin(); row.end()
+        try await wait(0.2)
+        XCTAssertFalse(row.isShowing)
+        // The row itself goes away (topic removed, sidebar closed).
+        row.begin()
+        try await wait(0.3)
+        XCTAssertTrue(row.isShowing)
+        row.removeFromSuperview()
+        XCTAssertFalse(row.isShowing)
+        // No summary, no card.
+        window.contentView?.addSubview(row)
+        row.text = ""
+        row.begin()
+        try await wait(0.2)
+        XCTAssertFalse(row.isShowing)
     }
 
     /// Antigravity takes `--yes` after the id as a second id and deletes

@@ -23,6 +23,8 @@ final class BackgroundSorter {
     var reminderSync: (_ loops: [OpenLoop], _ chat: Int64, _ name: String, _ settings: AppSettings) -> Void = { loops, chat, name, settings in
         Notifier.shared.syncReminders(loops: loops, chat: chat, conversationName: name, settings: settings)
     }
+    /// Called when a conversation's saved topics and follow-ups changed.
+    var onFiled: ((Int64) -> Void)?
     /// Display names for banners.
     var conversationName: (Int64) -> String = { _ in "Messages" }
     private var running = false
@@ -248,6 +250,7 @@ final class BackgroundSorter {
         }
         backoff[chat] = nil
         for id in filed { offered[id] = nil }
+        onFiled?(chat)
         // New or settled follow-ups: keep their reminders in step.
         reminderSync(saved.loops, chat, conversationName(chat), settings)
     }

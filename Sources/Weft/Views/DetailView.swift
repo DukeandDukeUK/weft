@@ -19,6 +19,8 @@ struct DetailView: View {
                 MissingDBView(viewModel: viewModel)
             } else if isSearching {
                 SearchResultsView(viewModel: viewModel)
+            } else if viewModel.sidebarSelection == .followUps {
+                FollowUpsView(viewModel: viewModel)
             } else if case .loop(let id)? = viewModel.sidebarSelection,
                       let loop = viewModel.loops.first(where: { $0.id == id }) {
                 LoopDetailView(viewModel: viewModel, loop: loop)
@@ -77,7 +79,7 @@ struct DetailView: View {
         .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
         // Drag files onto the conversation to attach them to your next reply.
         .dropDestination(for: URL.self) { urls, _ in
-            guard viewModel.canSend else { return false }
+            guard viewModel.canSend, viewModel.sidebarSelection != .followUps else { return false }
             viewModel.addAttachments(urls)
             return true
         }
@@ -364,7 +366,7 @@ struct ThreadHeader: View {
                     Text(topic.summary)
                         .scaledFont(.callout)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .help(topic.summary)
                 }
             }

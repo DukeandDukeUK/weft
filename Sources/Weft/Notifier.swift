@@ -123,11 +123,12 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 guard let when = Self.reminderDate(for: loop) else { continue }
                 let content = UNMutableNotificationContent()
                 let isDue = loop.dueDate == when
+                let suggested = isDue && loop.dueIsSuggested == true
                 if settings.notifyHidePreviews {
-                    content.title = isDue ? String(localized: "A follow-up is due") : String(localized: "Follow-up reminder")
+                    content.title = suggested ? String(localized: "A follow-up may be due") : isDue ? String(localized: "A follow-up is due") : String(localized: "Follow-up reminder")
                     content.body = conversationName
                 } else {
-                    content.title = isDue ? String(localized: "Due: \(loop.title)") : String(localized: "Reminder: \(loop.title)")
+                    content.title = suggested ? String(localized: "May be due: \(loop.title)") : isDue ? String(localized: "Due: \(loop.title)") : String(localized: "Reminder: \(loop.title)")
                     content.subtitle = conversationName
                     content.body = loop.detail
                 }

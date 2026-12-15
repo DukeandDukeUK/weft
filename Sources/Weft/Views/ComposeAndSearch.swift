@@ -319,15 +319,24 @@ struct LoopDetailView: View {
                         set: { on in
                             let tomorrow9 = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0,
                                 of: Calendar.current.date(byAdding: .day, value: 1, to: Date())!)
-                            viewModel.updateLoop(loop.id) { $0.dueDate = on ? tomorrow9 : nil }
+                            viewModel.updateLoop(loop.id) { $0.dueDate = on ? tomorrow9 : nil; $0.dueIsSuggested = nil }
                         }
                     ))
                     if let due = loop.dueDate {
                         DatePicker("", selection: Binding(
                             get: { due },
-                            set: { new in viewModel.updateLoop(loop.id) { $0.dueDate = new } }
+                            set: { new in viewModel.updateLoop(loop.id) { $0.dueDate = new; $0.dueIsSuggested = nil } }
                         ))
                         .labelsHidden()
+                    }
+                }
+                if loop.dueDate != nil, loop.dueIsSuggested == true {
+                    HStack(spacing: 8) {
+                        Text("The AI suggested this date from the message.")
+                            .scaledFont(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Keep Date") { viewModel.updateLoop(loop.id) { $0.dueIsSuggested = nil } }
+                            .controlSize(.small)
                     }
                 }
                 if loop.dueDate != nil || loop.snoozedUntil != nil {
@@ -338,14 +347,7 @@ struct LoopDetailView: View {
 
                 if loop.status == .open {
                     Menu {
-                        let cal = Calendar.current
-                        Button("Later Today (3 hours)") { viewModel.snooze(loop, until: Date().addingTimeInterval(3 * 3600)) }
-                        Button("Tomorrow Morning") {
-                            viewModel.snooze(loop, until: cal.date(bySettingHour: 9, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 1, to: Date())!)!)
-                        }
-                        Button("Next Week") {
-                            viewModel.snooze(loop, until: cal.date(bySettingHour: 9, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 7, to: Date())!)!)
-                        }
+                        SnoozeOptions { viewModel.snooze(loop, until: $0) }
                         if loop.isSnoozed() {
                             Divider()
                             Button("Unsnooze") { viewModel.updateLoop(loop.id) { $0.snoozedUntil = nil } }

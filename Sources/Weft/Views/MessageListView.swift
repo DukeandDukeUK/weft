@@ -40,6 +40,7 @@ struct MessageListView: View {
                             palette: viewModel.palette(for: message),
                             isFirstInRun: first,
                             isLastInRun: last,
+                            failed: message.isFromMe && viewModel.failedSends.contains(message.id),
                             menuItems: { menuItems(for: message) }
                         )
                         .id(message.id)
@@ -202,6 +203,8 @@ struct MessageRow: View {
     /// A lone message is both.
     var isFirstInRun = true
     var isLastInRun = true
+    /// Messages recorded that this one couldn't be sent.
+    var failed = false
     /// Right-click menu, also shown when right-clicking the selectable text.
     var menuItems: () -> [MessageMenuItem] = { [] }
 
@@ -304,6 +307,16 @@ struct MessageRow: View {
                     }
                     .padding(.top, message.reactions.isEmpty ? 0 : 16)
                     .frame(maxWidth: 560, alignment: message.isFromMe ? .trailing : .leading)
+                if failed {
+                    Label("Not delivered", systemImage: "exclamationmark.circle.fill")
+                        .scaledFont(.caption, weight: .semibold)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        // Solid, so it reads on a photo background too.
+                        .background(.background, in: Capsule())
+                        .help(String(localized: "Messages couldn't send this. To try again, right-click it and choose Open in Messages."))
+                }
                 if isLastInRun {
                     Text(time)
                         .labelFont(.caption2)
