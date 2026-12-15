@@ -113,21 +113,7 @@ struct ComposeView: View {
         if panel.runModal() == .OK { viewModel.addAttachments(panel.urls) }
     }
 
-    private func send() {
-        let text = viewModel.currentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !viewModel.pendingAttachments.isEmpty,
-              let chat = viewModel.settings.selectedChatRowID else { return }
-        viewModel.currentDraft = ""
-        Task {
-            // Failed send: put the text back in that conversation's draft —
-            // ahead of anything typed since — so nothing is lost.
-            let sent = await viewModel.send(text)
-            if !sent {
-                let existing = viewModel.drafts[chat] ?? ""
-                viewModel.drafts[chat] = existing.isEmpty ? text : text + "\n\n" + existing
-            }
-        }
-    }
+    private func send() { viewModel.submitDraft() }
 }
 
 /// Files waiting to be sent: name and icon, ✕ to remove.

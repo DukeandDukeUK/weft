@@ -145,6 +145,9 @@ final class WeftViewModel {
     @ObservationIgnored private var activationObserver: (any NSObjectProtocol)?
     private var watcher: ChatDBWatcher?
     private var isPolling = false
+    /// The open conversation couldn't be read: nothing is polled, sorted or
+    /// saved for it until it loads.
+    private var loadFailed = false
     private var autoSortTask: Task<Void, Never>?
     private(set) var lastSeenRowID: Int64 = 0
     /// Newest reaction row applied (reactions are separate rows in chat.db).
@@ -317,7 +320,6 @@ final class WeftViewModel {
         // the view to All messages, so a reply typed afterwards went out
         // without its "Re: <topic>" tag.
         if chat.id == settings.selectedChatRowID, !messages.isEmpty { return }
-        pendingAttachments = []
         // Remember the topic you're leaving, for the "Back to …" offer.
         if let leaving = settings.selectedChatRowID, case .topic(let id)? = sidebarSelection {
             lastTopicByChat[leaving] = id
@@ -348,6 +350,7 @@ final class WeftViewModel {
         loops = []
         topicsStale = false
         isLoading = true
+        loadFailed = false
         defer { if mySession == session { isLoading = false } }
         do {
             let loaded = try await Self.withAttachments(reader.fetchMessages(chatRowID: chat.id).map(Self.labeled), chat: chat.id, reader: reader)
@@ -364,7 +367,9 @@ final class WeftViewModel {
             summaryFailed = []
             // Restore the saved topics, then file anything that arrived while
             // the app was closed. No saved topics yet -> one full sort.
-            if var cached = SegmentationCache.load(chatId: chat.id), !cached.topics.isEmpty {
+            // No messages at all: leave the saved topics alone — never
+            // "repair" them against nothing.
+            if !messages.isEmpty, var cached = SegmentationCache.load(chatId: chat.id), !cached.topics.isEmpty {
                 // Only this conversation's messages belong in its topics
                 // (repairs files an older version mixed up).
                 let repair = Self.dropForeignMessages(&cached, keeping: Set(messages.map(\.id)))
@@ -388,7 +393,17 @@ final class WeftViewModel {
             startPolling()
             startHistoryBackfill()
         } catch {
-            notice = error.localizedDescription
+            guard mySession == session else { return }
+            // Don't leave the previous conversation's messages showing under
+            // this one, and don't sort or save anything until it loads.
+            loadFailed = true
+            messages = []
+            pendingMessageIDs = []
+            provisionalTopic = [:]
+            showNotice(error.localizedDescription, action: String(localized: "Retry")) { [weak self] in
+                guard let self, self.settings.selectedChatRowID == chat.id else { return }
+                Task { await self.selectChat(chat) }
+            }
         }
     }
 
@@ -430,7 +445,7 @@ final class WeftViewModel {
     }
 
     func pollOnce() async {
-        guard let chatId = settings.selectedChatRowID, !isPolling else { return }
+        guard let chatId = settings.selectedChatRowID, !isPolling, !isLoading, !loadFailed else { return }
         let mySession = session
         isPolling = true
         defer { isPolling = false }
@@ -466,8 +481,12 @@ final class WeftViewModel {
                 openUnread = unread
                 updateBadge()
             }
+            // Switched conversations during any of these reads? Then the rest
+            // must not touch the one that's open now.
+            guard mySession == session else { return }
             // Reactions can arrive on their own, after the message they're on.
             await applyNewReactions(chatRowID: chatId)
+            guard mySession == session else { return }
             guard !fresh.isEmpty else { return }
             let unfiled = fileIntoActiveThread(fresh)
             if !unfiled.isEmpty {
@@ -1184,6 +1203,7 @@ final class WeftViewModel {
         SegmentationCache.delete(chatId: id)
         settings.forgetConversation(id)
         drafts[id] = nil
+        attachments[id] = nil
         // Its reminders go too.
         Notifier.shared.syncReminders(loops: [], chat: id, conversationName: "", settings: settings)
         background.markRead(id)
@@ -1194,6 +1214,8 @@ final class WeftViewModel {
             stopPolling()
             startNewSession()
             settings.selectedChatRowID = nil
+            isLoading = false
+            loadFailed = false
             messages = []; topics = []; loops = []
             showChatPicker = true
         }
@@ -1555,8 +1577,13 @@ final class WeftViewModel {
 
     // MARK: - Sending
 
-    /// Files waiting to be sent with the next reply (+ button or drag & drop).
-    var pendingAttachments: [URL] = []
+    /// Files waiting to be sent, per conversation (+ button or drag & drop).
+    /// Like drafts, they stay with their conversation when you switch.
+    private var attachments: [Int64: [URL]] = [:]
+    var pendingAttachments: [URL] {
+        get { settings.selectedChatRowID.flatMap { attachments[$0] } ?? [] }
+        set { if let id = settings.selectedChatRowID { attachments[id] = newValue.isEmpty ? nil : newValue } }
+    }
 
     func addAttachments(_ urls: [URL]) {
         for url in urls where url.isFileURL && !pendingAttachments.contains(url) {
@@ -1566,17 +1593,63 @@ final class WeftViewModel {
         }
     }
 
+    /// One reply, fixed at the moment you pressed Return: what it says and
+    /// who it goes to. Opening another conversation can't change it.
+    private struct OutgoingReply {
+        enum Destination {
+            case person(String)
+            case group(guid: String, service: String)
+        }
+        let chat: Int64?
+        let session: UUID
+        let destination: Destination
+        let text: String
+        let files: [URL]
+        /// The thread you were in before, put back if nothing goes out.
+        let previousThread: (topicID: UUID, sentText: String, at: Date)?
+    }
+
+    /// Return pressed: takes the draft and its files as they are right now,
+    /// empties the reply box and sends. If the text doesn't go out it's put
+    /// back in that conversation's draft, ahead of anything typed since.
+    /// Returns nil (and leaves the draft alone) if it can't be sent now.
+    @discardableResult
+    func submitDraft() -> Task<Void, Never>? {
+        let text = currentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let reply = beginReply(text) else { return nil }
+        currentDraft = ""
+        return Task {
+            guard await !deliver(reply), !text.isEmpty, let chat = reply.chat,
+                  settings.followedChats.contains(chat) else { return }
+            let existing = drafts[chat] ?? ""
+            drafts[chat] = existing.isEmpty ? text : text + "\n\n" + existing
+        }
+    }
+
     /// Sends the text (if any), then any waiting files. Returns false if
     /// nothing was sent.
     @discardableResult
     func send(_ text: String) async -> Bool {
+        guard let reply = beginReply(text) else { return false }
+        return await deliver(reply)
+    }
+
+    /// Fixes the reply's text, files and recipient, and marks a send as
+    /// running. Every reply it returns must go to `deliver`.
+    private func beginReply(_ text: String) -> OutgoingReply? {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = pendingAttachments
-        guard !trimmed.isEmpty || !files.isEmpty, canSend, !isSending else { return false }
+        guard !trimmed.isEmpty || !files.isEmpty, canSend, !isSending else { return nil }
+        let destination: OutgoingReply.Destination
+        if isGroupChat {
+            guard let group = selectedChat, !group.guid.isEmpty else { return nil }
+            destination = .group(guid: group.guid, service: group.service)
+        } else {
+            destination = .person(settings.selectedHandleId)
+        }
+        isSending = true
         returnTopicID = nil
-        let handle = settings.selectedHandleId
-        let groupChatGuid = isGroupChat ? selectedChat?.guid : nil
-        let groupService = selectedChat?.service ?? ""
+        let previousThread = activeThread
         // Replying inside a thread: tell the other side which subject this is, and
         // keep this message and the replies to it in the thread.
         if let topic = selectedTopic, !trimmed.isEmpty {
@@ -1587,35 +1660,61 @@ final class WeftViewModel {
         } else {
             activeThread = nil
         }
-        isSending = true
+        return OutgoingReply(chat: settings.selectedChatRowID, session: session, destination: destination,
+                             text: trimmed, files: files, previousThread: previousThread)
+    }
+
+    /// Returns false if nothing was sent. Once the text is out this is true
+    /// even if a file then fails, so the text is never offered (and sent)
+    /// a second time; the unsent files stay waiting.
+    private func deliver(_ reply: OutgoingReply) async -> Bool {
         defer { isSending = false }
-        do {
-            // osascript is synchronous: run it off the UI and off the
-            // concurrency pool.
-            func deliver(_ payload: MessageSender.Payload) async throws {
-                try await BlockingWork.run {
-                    if let groupChatGuid, !groupChatGuid.isEmpty {
-                        try MessageSender.send(payload, toChat: groupChatGuid, service: groupService)
-                    } else {
-                        try MessageSender.send(payload, to: handle)
-                    }
+        let destination = reply.destination
+        // osascript is synchronous: run it off the UI and off the
+        // concurrency pool.
+        func send(_ payload: MessageSender.Payload) async throws {
+            try await BlockingWork.run {
+                switch destination {
+                case .person(let handle): try MessageSender.send(payload, to: handle)
+                case .group(let guid, let service): try MessageSender.send(payload, toChat: guid, service: service)
                 }
             }
-            if !trimmed.isEmpty { try await deliver(.text(trimmed)) }
-            // Then each file; a failure leaves the unsent ones waiting.
-            for file in files {
-                let staged = try MessageSender.stage(file)
-                try await deliver(.file(staged))
-                pendingAttachments.removeAll { $0 == file }
+        }
+        var sentAnything = false
+        var current: URL?
+        do {
+            // Get every file ready first: if one is missing, nothing goes.
+            let files = reply.files
+            let staged = try await BlockingWork.run { try files.map(MessageSender.stage) }
+            if !reply.text.isEmpty {
+                try await send(.text(reply.text))
+                sentAnything = true
+            }
+            for (file, copy) in zip(files, staged) {
+                current = file
+                try await send(.file(copy))
+                sentAnything = true
+                if let chat = reply.chat {
+                    let left = (attachments[chat] ?? []).filter { $0 != file }
+                    attachments[chat] = left.isEmpty ? nil : left
+                }
             }
             MessageSender.clearOldStagedFiles()
-            await pollOnce() // pick up our own message quickly
-            scrollToken += 1
-            return true
         } catch {
-            notice = error.localizedDescription
-            return false
+            if sentAnything, let current {
+                let name = current.lastPathComponent
+                notice = reply.text.isEmpty
+                    ? String(localized: "“\(name)” wasn't sent: \(error.localizedDescription)")
+                    : String(localized: "Your message was sent, but “\(name)” wasn't: \(error.localizedDescription)")
+            } else {
+                notice = error.localizedDescription
+                if reply.session == session { activeThread = reply.previousThread }
+            }
         }
+        guard sentAnything else { return false }
+        await pollOnce() // pick up our own message quickly
+        if reply.session == session { scrollToken += 1 }
+        return true
     }
 
     /// You replied inside a topic: that reply and the answers to it go

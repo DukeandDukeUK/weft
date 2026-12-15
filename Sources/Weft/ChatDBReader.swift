@@ -133,13 +133,15 @@ actor ChatDBReader {
 
     /// Tests use a small fixture database; the app always reads Messages'.
     private let pathOverride: String?
-    init(path: String? = nil, testDelay: TimeInterval = 0) {
+    init(path: String? = nil, testDelay: TimeInterval = 0, testReactionDelay: TimeInterval = 0) {
         pathOverride = path
         self.testDelay = testDelay
+        self.testReactionDelay = testReactionDelay
     }
 
-    /// Tests only: make loading a conversation slow.
+    /// Tests only: make loading a conversation (or its reactions) slow.
     private let testDelay: TimeInterval
+    private let testReactionDelay: TimeInterval
 
     /// Decoded rich-text bodies (messages whose text is only in
     /// attributedBody), kept for the session so repeat searches are fast.
@@ -501,6 +503,7 @@ actor ChatDBReader {
                  OR (m.associated_message_type BETWEEN 3000 AND 3007))
              ORDER BY m.date ASC, m.ROWID ASC
             """
+        if testReactionDelay > 0 { Thread.sleep(forTimeInterval: testReactionDelay) }
         return try query(sql, bind: { stmt in
             sqlite3_bind_int64(stmt, 1, chatRowID)
             sqlite3_bind_int64(stmt, 2, after)
@@ -533,6 +536,8 @@ actor ChatDBReader {
                 : "SQLite open error \(rc)"
             throw ReaderError.accessDenied(why)
         }
+        // Messages is writing right now? Wait a moment rather than fail.
+        sqlite3_busy_timeout(db, 2_000)
         return db
     }
 
@@ -551,8 +556,15 @@ actor ChatDBReader {
         defer { sqlite3_finalize(stmt) }
         bind(stmt)
         var out: [T] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        var rc = sqlite3_step(stmt)
+        while rc == SQLITE_ROW {
             if let value = row(stmt) { out.append(value) }
+            rc = sqlite3_step(stmt)
+        }
+        // Stopped early (busy, damaged page, disk error)? A partial list must
+        // never pass for the whole conversation.
+        guard rc == SQLITE_DONE else {
+            throw ReaderError.queryFailed(sqlite3_errmsg(db).map { String(cString: $0) } ?? "SQLite error \(rc)")
         }
         return out
     }

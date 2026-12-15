@@ -114,6 +114,15 @@ final class BackgroundSorter {
         min(30 * pow(2, Double(max(n, 1) - 1)), 600)
     }
 
+    /// Wait longer after each failure (30 s, 1, 2, 4, 8, then 10 min)
+    /// instead of retrying on every check.
+    private func backOff(_ chat: Int64, after error: Error) {
+        let failures = (backoff[chat]?.failures ?? 0) + 1
+        let wait = Self.backoffDelay(afterFailures: failures)
+        backoff[chat] = (failures, Date().addingTimeInterval(wait))
+        ActivityLog.write("background filing failed: chat \(chat) (\(ActivityLog.kind(of: error))); next try in \(Int(wait)) s")
+    }
+
     private func fileNew(chat: Int64, settings: AppSettings, openChat: @MainActor () -> Int64?) async {
         // Only conversations that have been sorted once (opened in Weft).
         // Only with your OK for this conversation and this destination.
@@ -123,9 +132,30 @@ final class BackgroundSorter {
               var client = settings.makeClient() else { return }
         guard let waiting = try? await reader.fetchMessages(chatRowID: chat, after: saved.newestRowId),
               !waiting.isEmpty else { return }
+        // Already in a topic (the cursor lagged behind): nothing to do.
+        let already = Set(saved.topics.flatMap(\.messageIds))
+        // Oldest first by arrival (ROWID), because that's what the cursor
+        // counts in: a message with a late date but an early ROWID would
+        // otherwise never make it into a full batch, and hold everything up.
+        let outstanding = waiting.filter { !already.contains($0.id) }.sorted { $0.id < $1.id }
+        guard !outstanding.isEmpty else {
+            // Everything is filed; just move the cursor on, without the AI.
+            guard openChat() != chat, settings.followedChats.contains(chat),
+                  SegmentationCache.revision(chatId: chat) == revision else { return }
+            saved.newestRowId = max(saved.newestRowId, waiting.map(\.id).max() ?? 0)
+            do {
+                try SegmentationCache.save(saved, chatId: chat)
+                backoff[chat] = nil
+            } catch {
+                backOff(chat, after: error)
+            }
+            return
+        }
         // Same size limits as the open conversation; the rest go next pass.
-        var fresh = WeftViewModel.batch(waiting, local: settings.provider?.isLocal ?? false)
-        fresh = fresh.map { var m = $0; m.senderName = Self.senderName(m); return m }
+        // The AI reads them in the order they were written.
+        let fresh = WeftViewModel.batch(outstanding, local: settings.provider?.isLocal ?? false)
+            .sorted { ($0.date, $0.id) < ($1.date, $1.id) }
+            .map { var m = $0; m.senderName = Self.senderName(m); return m }
 
         let byActivity = saved.topics.sorted { ($0.messageIds.max() ?? 0) > ($1.messageIds.max() ?? 0) }
         let candidates = Array(byActivity.prefix(60))
@@ -145,20 +175,13 @@ final class BackgroundSorter {
                 topics: candidates,
                 openLoops: saved.loops.filter { $0.status == .open }
             )
-            backoff[chat] = nil
         } catch {
-            // Wait longer after each failure (30 s, 1, 2, 4, 8, then 10 min)
-            // instead of retrying on every check.
-            let failures = (backoff[chat]?.failures ?? 0) + 1
-            let wait = Self.backoffDelay(afterFailures: failures)
-            backoff[chat] = (failures, Date().addingTimeInterval(wait))
-            ActivityLog.write("background filing failed: chat \(chat) (\(ActivityLog.kind(of: error))); next try in \(Int(wait)) s")
+            backOff(chat, after: error)
             return
         }
 
         var topics = saved.topics
         var filed = Set<Int64>()
-        let already = Set(topics.flatMap(\.messageIds))
         for a in result.assignments {
             let ids = a.messageIds.filter { !already.contains($0) }
             if let i = a.topicIndex, let target = topics.firstIndex(where: { $0.id == candidates[i].id }) {
@@ -170,8 +193,6 @@ final class BackgroundSorter {
             }
             filed.formUnion(a.messageIds)
         }
-        // Already in a topic (the cursor lagged behind): nothing to do.
-        filed.formUnion(fresh.map(\.id).filter(already.contains))
         // Skipped again? After a few passes it joins the topic of the
         // message before it, so the same batch isn't sent on every pass.
         for m in fresh where !filed.contains(m.id) {
@@ -186,7 +207,6 @@ final class BackgroundSorter {
             }
             filed.insert(m.id)
         }
-        for id in filed { offered[id] = nil }
         topics.sort { ($0.messageIds.max() ?? 0) > ($1.messageIds.max() ?? 0) }
 
         var loops = saved.loops
@@ -207,7 +227,7 @@ final class BackgroundSorter {
         // date-ordered batch with a ROWID below the batch's newest, and
         // must not be jumped over.
         let waitingIDs = waiting.map(\.id)
-        if let firstUnfiled = waitingIDs.filter({ !filed.contains($0) }).min() {
+        if let firstUnfiled = waitingIDs.filter({ !filed.contains($0) && !already.contains($0) }).min() {
             saved.newestRowId = max(saved.newestRowId, firstUnfiled - 1)
         } else {
             saved.newestRowId = max(saved.newestRowId, waitingIDs.max() ?? saved.newestRowId)
@@ -218,7 +238,16 @@ final class BackgroundSorter {
         // overwrite that: drop this result, the next pass starts from the edit.
         guard openChat() != chat, settings.followedChats.contains(chat),
               SegmentationCache.revision(chatId: chat) == revision else { return }
-        try? SegmentationCache.save(saved, chatId: chat)
+        do {
+            try SegmentationCache.save(saved, chatId: chat)
+        } catch {
+            // Not saved = not filed: the same messages would go to the AI
+            // again on every check, so wait like after any other failure.
+            backOff(chat, after: error)
+            return
+        }
+        backoff[chat] = nil
+        for id in filed { offered[id] = nil }
         // New or settled follow-ups: keep their reminders in step.
         reminderSync(saved.loops, chat, conversationName(chat), settings)
     }

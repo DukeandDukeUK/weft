@@ -1148,6 +1148,9 @@ final class WeftTests: XCTestCase {
         XCTAssertEqual(MessageSender.Payload.text("hi").script, #""hi""#)
         // Only real files are added, once each.
         let vm = WeftViewModel()
+        let selected = vm.settings.selectedChatRowID
+        vm.settings.selectedChatRowID = 9600
+        defer { vm.settings.selectedChatRowID = selected }
         vm.addAttachments([file, file, scratch])
         XCTAssertEqual(vm.pendingAttachments, [file], "folders and duplicates are skipped")
         // Each file is copied to the staging folder, keeping its name; old copies are cleared.
@@ -1303,6 +1306,273 @@ final class WeftTests: XCTestCase {
     func testConversationCountsLine() {
         XCTAssertEqual(ConversationCounts(topics: 4, followUps: 2).summary, "4 topics · 2 follow-ups")
         XCTAssertEqual(ConversationCounts(topics: 1, followUps: 0).summary, "1 topic", "no follow-ups: don't say so")
+    }
+
+    // MARK: - 0.4.20 (Codex review)
+
+    /// Two one-to-one conversations, A open, deliveries recorded.
+    private func sendingVM(a: Int64, b: Int64) -> (WeftViewModel, () -> Void) {
+        let vm = WeftViewModel()
+        let s = vm.settings
+        let before = (s.selectedChatRowID, s.selectedHandleId, s.followedChats, vm.drafts)
+        vm.chats = [ChatInfo(id: a, participants: "+15550000001", messageCount: 1, lastDate: nil, lastSnippet: nil),
+                    ChatInfo(id: b, participants: "+15550000002", messageCount: 1, lastDate: nil, lastSnippet: nil)]
+        s.followedChats = [a, b]
+        s.selectedChatRowID = a
+        s.selectedHandleId = "+15550000001"
+        // An empty fixture, so nothing reads the real Messages database.
+        let path = (try? fixtureDB([])) ?? "/nonexistent"
+        vm.reader = ChatDBReader(path: path)
+        vm.background.reader = vm.reader
+        MessageSender.stagingOverride = scratch.appendingPathComponent("staging")
+        return (vm, {
+            MessageSender.testDelivery = nil
+            MessageSender.stagingOverride = nil
+            s.selectedChatRowID = before.0; s.selectedHandleId = before.1; s.followedChats = before.2
+            vm.drafts = before.3
+        })
+    }
+
+    private static func label(_ payload: MessageSender.Payload) -> String {
+        switch payload {
+        case .text(let t): return t
+        case .file(let f): return "[file] " + f.lastPathComponent
+        }
+    }
+
+    // W1 — Return, then another conversation opens before the send starts:
+    // the reply still goes to the one it was typed in.
+    func testReplyGoesWhereItWasTyped() async {
+        let (vm, restore) = sendingVM(a: 9_801, b: 9_802)
+        defer { restore() }
+        var sent: [String] = []
+        MessageSender.testDelivery = { sent.append("\(Self.label($0)) → \($1)") }
+        vm.currentDraft = "for A"
+        let sending = vm.submitDraft()
+        XCTAssertEqual(vm.currentDraft, "", "the reply box empties at once")
+        vm.settings.selectedChatRowID = 9_802          // before the Task has run
+        vm.settings.selectedHandleId = "+15550000002"
+        vm.currentDraft = "typed in B"
+        XCTAssertNil(vm.submitDraft(), "one send at a time")
+        XCTAssertEqual(vm.currentDraft, "typed in B", "a refused send keeps its draft")
+        await sending?.value
+        XCTAssertEqual(sent, ["for A → +15550000001"])
+        XCTAssertFalse(vm.isSending)
+    }
+
+    // W1 — a group is reached by its chat id, or not at all.
+    func testGroupReplyNeverFallsBackToAPerson() async {
+        let (vm, restore) = sendingVM(a: 9_803, b: 9_804)
+        defer { restore() }
+        var sent: [String] = []
+        MessageSender.testDelivery = { sent.append($1) }
+        vm.settings.selectedHandleId = "+15550000001, +15550000002"
+        let refused = await vm.send("hi all")          // no chat id known
+        XCTAssertFalse(refused)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertFalse(vm.isSending)
+    }
+
+    // W2 — a missing file stops the send before the text goes out.
+    func testMissingFileSendsNothing() async throws {
+        let (vm, restore) = sendingVM(a: 9_805, b: 9_806)
+        defer { restore() }
+        var sent: [String] = []
+        MessageSender.testDelivery = { p, _ in sent.append(Self.label(p)) }
+        let file = scratch.appendingPathComponent("gone.txt")
+        try Data("x".utf8).write(to: file)
+        vm.addAttachments([file])
+        try FileManager.default.removeItem(at: file)
+        vm.currentDraft = "hello"
+        await vm.submitDraft()?.value
+        XCTAssertTrue(sent.isEmpty, "the text went out without its file")
+        XCTAssertEqual(vm.currentDraft, "hello", "the draft comes back")
+        XCTAssertNotNil(vm.notice)
+        vm.pendingAttachments = []
+        await vm.submitDraft()?.value
+        XCTAssertEqual(sent, ["hello"], "sent exactly once")
+    }
+
+    // W2 — text out, file refused: the text isn't offered again, the file is.
+    func testFailedFileDoesNotResendTheText() async throws {
+        let (vm, restore) = sendingVM(a: 9_807, b: 9_808)
+        defer { restore() }
+        var sent: [String] = []
+        var refuse = true
+        MessageSender.testDelivery = { p, _ in
+            if refuse, case .file(let f) = p, f.lastPathComponent == "two.txt" {
+                throw MessageSender.SendError.failed(exitCode: 1, message: "no")
+            }
+            sent.append(Self.label(p))
+        }
+        let files = ["one.txt", "two.txt"].map { scratch.appendingPathComponent($0) }
+        for f in files { try Data("x".utf8).write(to: f) }
+        vm.addAttachments(files)
+        vm.currentDraft = "hello"
+        await vm.submitDraft()?.value
+        XCTAssertEqual(sent, ["hello", "[file] one.txt"])
+        XCTAssertEqual(vm.currentDraft, "", "text that went out came back as a draft")
+        XCTAssertEqual(vm.pendingAttachments, [files[1]], "only the unsent file waits")
+        XCTAssertTrue(vm.notice?.contains("two.txt") ?? false)
+        // Files stay with their conversation.
+        vm.settings.selectedChatRowID = 9_808
+        XCTAssertTrue(vm.pendingAttachments.isEmpty, "A's file showed up in B")
+        vm.settings.selectedChatRowID = 9_807
+        refuse = false
+        await vm.submitDraft()?.value
+        XCTAssertEqual(sent, ["hello", "[file] one.txt", "[file] two.txt"])
+        XCTAssertTrue(vm.pendingAttachments.isEmpty)
+    }
+
+    // W2 — the text itself fails: it goes back ahead of anything typed since.
+    func testFailedTextComesBackToItsConversation() async {
+        let (vm, restore) = sendingVM(a: 9_809, b: 9_810)
+        defer { restore() }
+        MessageSender.testDelivery = { _, _ in throw MessageSender.SendError.failed(exitCode: 1, message: "no") }
+        vm.currentDraft = "first"
+        let sending = vm.submitDraft()
+        vm.currentDraft = "second"
+        vm.settings.selectedChatRowID = 9_810
+        await sending?.value
+        XCTAssertEqual(vm.drafts[9_809], "first\n\nsecond")
+        XCTAssertNil(vm.drafts[9_810])
+    }
+
+    /// Background filing over messages 101…(100 + count), with 101 dated last.
+    private func lateDatedFixture(chat: Int64, count: Int64, provider: Provider) throws -> (BackgroundSorter, AppSettings, () -> Void) {
+        let path = try fixtureDB((101...(100 + count)).map { ($0, chat, "message \($0)", nil, false) })
+        var db: OpaquePointer?
+        sqlite3_open(path, &db)
+        sqlite3_exec(db, "UPDATE message SET date = 999000000000 WHERE ROWID = 101", nil, nil, nil)
+        sqlite3_close(db)
+        let (bg, settings, restore) = try backgroundFixture(chat: chat)
+        settings.provider = provider
+        settings.grantConsent(chat)      // permission is per AI
+        bg.reader = ChatDBReader(path: path)
+        bg.reminderSync = { _, _, _, _ in }
+        try SegmentationCache.save(CachedAnalysis(messageCount: 0, newestRowId: 100, generatedAt: Date(),
+            topics: [Topic(id: UUID(), title: "Old", summary: "", messageIds: [100])], loops: []), chatId: chat)
+        return (bg, settings, restore)
+    }
+
+    // W3 — an early message with a late date can't hold up a full batch.
+    func testLateDatedMessageDoesNotStallFiling() async throws {
+        for (chat, provider, count) in [(Int64(9_811), Provider.claude, Int64(121)), (9_812, .ollama, 41)] {
+            let (bg, settings, restore) = try lateDatedFixture(chat: chat, count: count, provider: provider)
+            defer { restore() }
+            var calls = 0
+            LLMClient.testResponder = { _, _ in
+                calls += 1
+                let last = calls == 1 ? count - 2 : 0
+                return #"{"assignments":[{"start":0,"end":\#(last),"topic":0}],"newLoops":[],"resolvedLoops":[]}"#
+            }
+            for _ in 0..<5 { await bg.run(settings: settings) { nil } }
+            let saved = try XCTUnwrap(SegmentationCache.load(chatId: chat))
+            XCTAssertEqual(calls, 2, "kept sending the same messages")
+            XCTAssertEqual(saved.newestRowId, 100 + count)
+            XCTAssertEqual(Set(saved.topics.flatMap(\.messageIds)), Set(100...(100 + count)))
+        }
+    }
+
+    // W3 — everything already filed: the cursor moves on without the AI.
+    func testAlreadyFiledMessagesNeedNoAI() async throws {
+        let chat: Int64 = 9_813
+        let (bg, settings, restore) = try backgroundFixture(chat: chat)
+        defer { restore() }
+        try SegmentationCache.save(CachedAnalysis(messageCount: 4, newestRowId: 1, generatedAt: Date(),
+            topics: [Topic(id: UUID(), title: "Old", summary: "", messageIds: [1, 2, 3, 4])], loops: []), chatId: chat)
+        var calls = 0
+        LLMClient.testResponder = { _, _ in calls += 1; return #"{"assignments":[]}"# }
+        await bg.run(settings: settings) { nil }
+        XCTAssertEqual(calls, 0)
+        XCTAssertEqual(SegmentationCache.load(chatId: chat)?.newestRowId, 4)
+    }
+
+    // W3 — a result that can't be saved waits before asking the AI again.
+    func testFailedSaveBacksOff() async throws {
+        let chat: Int64 = 9_814
+        let (bg, settings, restore) = try backgroundFixture(chat: chat)
+        let folder = scratch.path
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+            restore()
+        }
+        bg.reminderSync = { _, _, _, _ in }
+        var calls = 0
+        LLMClient.testResponder = { _, _ in
+            calls += 1
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+            return #"{"assignments":[{"start":0,"end":3,"topic":0}],"newLoops":[],"resolvedLoops":[]}"#
+        }
+        for _ in 0..<3 { await bg.run(settings: settings) { nil } }
+        XCTAssertEqual(calls, 1, "asked the AI again straight away")
+        XCTAssertEqual(bg.backoff[chat]?.failures, 1)
+    }
+
+    // W4 — a read that stops partway is an error, and never touches the
+    // saved topics.
+    func testPartialReadLeavesSavedTopicsAlone() async throws {
+        let chat: Int64 = 9_815
+        let long = String(repeating: "word ", count: 100)
+        let path = try fixtureDB((1...400).map { (Int64($0), chat, long, nil, false) })
+        // Overwrite pages in the middle of the file.
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+        let size = try handle.seekToEnd()
+        try handle.seek(toOffset: (size / 2 / 4096) * 4096)
+        try handle.write(contentsOf: Data(repeating: 0xFF, count: 4096 * 4))
+        try handle.close()
+        let reader = ChatDBReader(path: path)
+        do {
+            let rows = try await reader.fetchMessages(chatRowID: chat)
+            XCTFail("a damaged read passed as \(rows.count) messages")
+        } catch {}
+        try SegmentationCache.save(CachedAnalysis(messageCount: 400, newestRowId: 400, generatedAt: Date(),
+            topics: [Topic(id: UUID(), title: "Kept", summary: "s", messageIds: Array(1...400))],
+            loops: [OpenLoop(id: UUID(), title: "Kept too", detail: "", status: .open, createdDate: Date(), sourceMessageId: 400)]), chatId: chat)
+        let revision = SegmentationCache.revision(chatId: chat)
+        let vm = WeftViewModel()
+        let s = vm.settings
+        let before = (s.followedChats, s.selectedChatRowID, s.selectedHandleId)
+        defer { s.followedChats = before.0; s.selectedChatRowID = before.1; s.selectedHandleId = before.2 }
+        vm.reader = reader
+        vm.background.reader = reader
+        vm.messages = [msg(9_999, "from the previous conversation")]
+        await vm.selectChat(ChatInfo(id: chat, participants: "x", messageCount: 400, lastDate: nil, lastSnippet: nil))
+        XCTAssertNotNil(vm.notice)
+        XCTAssertTrue(vm.messages.isEmpty, "the previous conversation's messages stayed on screen")
+        await vm.pollOnce()
+        XCTAssertEqual(SegmentationCache.revision(chatId: chat), revision, "the saved topics were changed")
+    }
+
+    // W5 — a poll of A still reading reactions when B opens must not put
+    // A's new messages into B's topics.
+    func testSlowPollDoesNotLandInTheNextConversation() async throws {
+        let a: Int64 = 9_816, b: Int64 = 9_817
+        let path = try fixtureDB([(1, a, "from A", nil, false), (2, b, "from B", nil, false)])
+        for (chat, id, title) in [(a, Int64(1), "A topic"), (b, 2, "B topic")] {
+            try SegmentationCache.save(CachedAnalysis(messageCount: 1, newestRowId: id, generatedAt: Date(),
+                topics: [Topic(id: UUID(), title: title, summary: "s", messageIds: [id])], loops: []), chatId: chat)
+        }
+        let vm = WeftViewModel()
+        let s = vm.settings
+        let before = (s.followedChats, s.selectedChatRowID, s.selectedHandleId)
+        defer { s.followedChats = before.0; s.selectedChatRowID = before.1; s.selectedHandleId = before.2 }
+        vm.reader = ChatDBReader(path: path)
+        vm.background.reader = vm.reader
+        await vm.selectChat(ChatInfo(id: a, participants: "x", messageCount: 1, lastDate: nil, lastSnippet: nil))
+        var db: OpaquePointer?
+        sqlite3_open(path, &db)
+        sqlite3_exec(db, "INSERT INTO message VALUES (3, 'new in A', NULL, 0, 3000000000, 1, 0, 'guid-3', NULL, 0, NULL, 0); INSERT INTO chat_message_join VALUES (\(a), 3);", nil, nil, nil)
+        sqlite3_close(db)
+        vm.reader = ChatDBReader(path: path, testReactionDelay: 0.5)
+        let poll = Task { await vm.pollOnce() }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(vm.messages.contains { $0.id == 3 }, "the poll should be waiting on reactions by now")
+        vm.reader = ChatDBReader(path: path)
+        await vm.selectChat(ChatInfo(id: b, participants: "y", messageCount: 1, lastDate: nil, lastSnippet: nil))
+        await poll.value
+        XCTAssertEqual(vm.topics.map(\.messageIds), [[2]], "A's message landed in B's topic")
+        XCTAssertFalse(vm.pendingMessageIDs.contains(3))
     }
 
     /// Antigravity takes `--yes` after the id as a second id and deletes
