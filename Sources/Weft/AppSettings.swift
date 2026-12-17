@@ -79,6 +79,10 @@ final class AppSettings {
     var notifySound: String { didSet { defaults.set(notifySound, forKey: Keys.notifySound) } }
     /// After the first sort, keep sorting the older history that didn't fit.
     var sortOlderHistory: Bool { didSet { defaults.set(sortOlderHistory, forKey: Keys.sortOlderHistory) } }
+    /// Sidebar order: the conversation with the newest message first (like
+    /// Messages), in place of your own order. Your order is kept for when
+    /// this is turned off again.
+    var sortConversationsByRecent: Bool { didSet { defaults.set(sortConversationsByRecent, forKey: Keys.sortByRecent) } }
     /// ChatGPT (Codex) Fast mode.
     var codexFast: Bool { didSet { defaults.set(codexFast, forKey: Keys.codexFast) } }
     /// Conversations whose sorting is paused (nothing sent to the AI).
@@ -195,6 +199,7 @@ final class AppSettings {
         static let paused = "weft.pausedChats"
         static let recentOnly = "weft.recentOnlyChats"
         static let sortOlderHistory = "weft.sortOlderHistory"
+        static let sortByRecent = "weft.sortConversationsByRecent"
         static let notifOnboarded = "weft.notificationsOnboarded"
         static let lastViewed = "weft.lastViewed"
         static let conversationHues = "weft.conversationHues"
@@ -235,6 +240,7 @@ final class AppSettings {
         self.pausedChats = Set((d.stringArray(forKey: Keys.paused) ?? []).compactMap(Int64.init))
         self.recentOnlyChats = Set((d.stringArray(forKey: Keys.recentOnly) ?? []).compactMap(Int64.init))
         self.sortOlderHistory = d.object(forKey: Keys.sortOlderHistory) as? Bool ?? true
+        self.sortConversationsByRecent = d.bool(forKey: Keys.sortByRecent)
         self.notificationsOnboarded = d.bool(forKey: Keys.notifOnboarded)
         Self.apply(appearance: appearance)
     }

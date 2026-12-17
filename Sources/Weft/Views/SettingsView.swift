@@ -24,6 +24,16 @@ struct SettingsView: View {
                     // Let the settings sheet finish dismissing before presenting the picker.
                     DispatchQueue.main.async { viewModel.showChatPicker = true }
                 }
+                Picker("Order in the sidebar", selection: Bindable(viewModel.settings).sortConversationsByRecent) {
+                    Text("My order").tag(false)
+                    Text("Most recent first").tag(true)
+                }
+                .onChange(of: viewModel.settings.sortConversationsByRecent) { _, _ in
+                    Task { await viewModel.refreshLastActivity() }
+                }
+                Text("My order: drag conversations, or right-click → Move Up / Move Down. Most recent first: the conversation with the newest message moves to the top, like in Messages, and ⌘1–⌘9 follow that order.")
+                    .scaledFont(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Topics") {

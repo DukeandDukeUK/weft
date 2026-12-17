@@ -369,6 +369,10 @@
     "The message this came from isn't available.": {},
     "Undo": {},
     "Unsnooze Follow-up": {},
+    "Order in the sidebar": {},
+    "My order": {},
+    "Most recent first": {},
+    "My order: drag conversations, or right-click → Move Up / Move Down. Most recent first: the conversation with the newest message moves to the top, like in Messages, and ⌘1–⌘9 follow that order.": {},
     "✗ ": {}
   },
   "version": "1.0"

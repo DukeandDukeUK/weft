@@ -1900,6 +1900,43 @@ final class WeftTests: XCTestCase {
         XCTAssertFalse(row.isShowing)
     }
 
+    // MARK: - 0.4.22 conversations ordered by newest message
+
+    func testConversationsOrderedByNewestMessage() async throws {
+        let a: Int64 = 9_920, b: Int64 = 9_921, c: Int64 = 9_922, d: Int64 = 9_923
+        // Newest message: B (row 5), then A (row 3), then C (row 2). D has none.
+        let path = try fixtureDB([(1, a, "a", nil, false), (2, c, "c", nil, false), (3, a, "a2", nil, true), (5, b, "b", nil, false)])
+        // A reaction in C, later than everything: doesn't count.
+        run(path, "INSERT INTO message (ROWID, is_from_me, date, handle_id, cache_has_attachments, guid, associated_message_guid, associated_message_type) VALUES (9, 0, 9000000000, 1, 0, 'guid-9', 'p:0/guid-2', 2000); INSERT INTO chat_message_join VALUES (\(c), 9);")
+        let vm = WeftViewModel()
+        let s = vm.settings
+        let before = (s.followedChats, s.selectedChatRowID, s.selectedHandleId, s.sortConversationsByRecent)
+        defer { s.followedChats = before.0; s.selectedChatRowID = before.1; s.selectedHandleId = before.2; s.sortConversationsByRecent = before.3 }
+        vm.reader = ChatDBReader(path: path)
+        vm.background.reader = vm.reader
+        vm.chats = [a, b, c, d].map { ChatInfo(id: $0, participants: "p\($0)", messageCount: 1, lastDate: nil, lastSnippet: nil) }
+        s.followedChats = [d, c, a, b]                    // your own order
+        s.selectedChatRowID = nil
+        func order() -> [Int64] { vm.followedChats.map(\.id) }
+        s.sortConversationsByRecent = false
+        await vm.refreshLastActivity()
+        XCTAssertEqual(order(), [d, c, a, b], "off: your order")
+        s.sortConversationsByRecent = true
+        await vm.refreshLastActivity()
+        XCTAssertEqual(order(), [b, a, c, d])
+        // A new message in C: it moves to the top at the next check.
+        run(path, "INSERT INTO message (ROWID, text, is_from_me, date, handle_id, cache_has_attachments, guid) VALUES (10, 'new', 0, 10000000000, 1, 0, 'guid-10'); INSERT INTO chat_message_join VALUES (\(c), 10);")
+        await vm.pollOnce()
+        XCTAssertEqual(order(), [c, b, a, d])
+        // Your own order is untouched, and comes back when it's turned off.
+        XCTAssertEqual(s.followedChats, [d, c, a, b])
+        s.sortConversationsByRecent = false
+        XCTAssertEqual(order(), [d, c, a, b])
+        // Ties and unknowns keep your order.
+        let chats = [d, c].map { ChatInfo(id: $0, participants: "", messageCount: 0, lastDate: nil, lastSnippet: nil) }
+        XCTAssertEqual(WeftViewModel.newestFirst(chats, lastActivity: [:]).map(\.id), [d, c])
+    }
+
     /// Antigravity takes `--yes` after the id as a second id and deletes
     /// nothing, leaving the messages in its saved history.
     func testAntigravityCleanupPutsFlagBeforeID() {

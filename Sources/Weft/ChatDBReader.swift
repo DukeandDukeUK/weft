@@ -481,6 +481,24 @@ actor ChatDBReader {
             """, bind: { sqlite3_bind_int64($0, 1, chatRowID) }) { columnInt64($0, 0) })
     }
 
+    /// When each of these conversations last had a message (reactions don't
+    /// count). The newest by arrival, which is a quick lookup however long
+    /// the conversation is.
+    func latestMessageDates(chats: [Int64]) throws -> [Int64: Date] {
+        var out: [Int64: Date] = [:]
+        for chat in chats {
+            let found: [Date] = try query("""
+                SELECT m.date
+                  FROM chat_message_join cmj
+                  JOIN message m ON m.ROWID = cmj.message_id
+                 WHERE cmj.chat_id = ? AND m.associated_message_guid IS NULL
+                 ORDER BY cmj.message_id DESC LIMIT 1
+                """, bind: { sqlite3_bind_int64($0, 1, chat) }) { ChatMessage.dateFromAppleTimestamp(columnInt64($0, 0)) }
+            if let date = found.first { out[chat] = date }
+        }
+        return out
+    }
+
     /// Incoming messages (not yours, not reactions) newer than `after` — the
     /// count shown on a conversation and the Dock badge.
     func countIncoming(chatRowID: Int64, after: Int64) throws -> Int {

@@ -18,7 +18,30 @@ final class WeftViewModel {
 
     /// Added conversations, in the order added (for the sidebar switcher).
     var followedChats: [ChatInfo] {
-        settings.followedChats.compactMap { id in chats.first { $0.id == id } }
+        let mine = settings.followedChats.compactMap { id in chats.first { $0.id == id } }
+        guard settings.sortConversationsByRecent else { return mine }
+        return Self.newestFirst(mine, lastActivity: lastActivity)
+    }
+
+    /// When each added conversation last had a message (kept current only
+    /// while conversations are ordered by it).
+    private(set) var lastActivity: [Int64: Date] = [:]
+
+    /// Newest message first; your own order decides ties and conversations
+    /// with nothing known yet.
+    static func newestFirst(_ chats: [ChatInfo], lastActivity: [Int64: Date]) -> [ChatInfo] {
+        chats.enumerated().sorted { a, b in
+            let x = lastActivity[a.element.id] ?? .distantPast, y = lastActivity[b.element.id] ?? .distantPast
+            return x != y ? x > y : a.offset < b.offset
+        }.map(\.element)
+    }
+
+    /// Look up when each added conversation last had a message.
+    func refreshLastActivity() async {
+        guard settings.sortConversationsByRecent,
+              let dates = try? await reader.latestMessageDates(chats: settings.followedChats),
+              dates != lastActivity else { return }
+        lastActivity = dates
     }
 
     /// Older-history sorting progress (nil when not running).
@@ -302,6 +325,7 @@ final class WeftViewModel {
             notice = error.localizedDescription
             return
         }
+        await refreshLastActivity()
         let rebuildMigratedReminderPreviews = settings.completeNotificationPreviewMigrationOnce()
         if let saved = settings.selectedChatRowID,
            let chat = chats.first(where: { $0.id == saved }) {
@@ -458,6 +482,8 @@ final class WeftViewModel {
     }
 
     func pollOnce() async {
+        // Something was written to Messages: the order may have changed.
+        await refreshLastActivity()
         guard let chatId = settings.selectedChatRowID, !isPolling, !isLoading, !loadFailed else { return }
         let mySession = session
         isPolling = true

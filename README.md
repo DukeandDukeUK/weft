@@ -12,7 +12,7 @@ Weft sorts any conversation in Messages, so it works with AI assistants you talk
 
 - **Topics, sorted automatically.** New messages are filed into the right topic a few seconds after they arrive, or a new topic is started. When a conversation comes back to an earlier subject, it lands in that same topic.
 - **Your whole history.** After the first sort, Weft keeps sorting the older part of a long conversation in the background (you can turn this off in Settings).
-- **Several conversations.** Add as many as you like with **+**, drag them into your own order, and right-click to remove one. All of them stay sorted in the background; a dot shows which have new messages.
+- **Several conversations.** Add as many as you like with **+**, drag them into your own order (or have the one with the newest message first, like Messages: Settings → Conversation), and right-click to remove one. All of them stay sorted in the background; a dot shows which have new messages.
 - **Group chats.** Each message shows who sent it, and the sorting knows who said what. Replies go to the whole group — including groups with Android members, sent as regular texts through your iPhone (turn on Text Message Forwarding).
 - **Reply inside a topic.** Your reply is sent through Messages as you, and Weft shows who it goes to. It starts with "Re: <topic> —", so other participants know which subject you mean (you can turn this off).
 - **Follow-ups.** Weft keeps a list of requests that haven't been answered yet and promises that haven't been kept, and checks them off when they're done.

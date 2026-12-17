@@ -84,11 +84,14 @@ struct SidebarView: View {
                         Button("Open") { Task { await viewModel.selectChat(chat) } }
                         Button("Open in Messages") { viewModel.openInMessages(chat) }
                         Divider()
-                        Button("Move Up") { withAnimation { viewModel.moveConversation(chat.id, by: -1) } }
-                            .disabled(viewModel.followedChats.first?.id == chat.id)
-                        Button("Move Down") { withAnimation { viewModel.moveConversation(chat.id, by: 1) } }
-                            .disabled(viewModel.followedChats.last?.id == chat.id)
-                        Divider()
+                        // Ordered by newest message: nothing to move by hand.
+                        if !viewModel.settings.sortConversationsByRecent {
+                            Button("Move Up") { withAnimation { viewModel.moveConversation(chat.id, by: -1) } }
+                                .disabled(viewModel.followedChats.first?.id == chat.id)
+                            Button("Move Down") { withAnimation { viewModel.moveConversation(chat.id, by: 1) } }
+                                .disabled(viewModel.followedChats.last?.id == chat.id)
+                            Divider()
+                        }
                         Button(viewModel.isPaused(chat.id) ? "Resume Sorting" : "Pause Sorting") {
                             viewModel.setPaused(chat.id, !viewModel.isPaused(chat.id))
                         }
@@ -136,12 +139,12 @@ struct SidebarView: View {
                         }
                     }
                 }
-                .onMove { from, to in
+                .onMove(perform: viewModel.settings.sortConversationsByRecent ? nil : { from, to in
                     // Reorder what's shown; keep any not-shown ids at the end.
                     var ids = viewModel.followedChats.map(\.id)
                     ids.move(fromOffsets: from, toOffset: to)
                     viewModel.settings.followedChats = ids + viewModel.settings.followedChats.filter { !ids.contains($0) }
-                }
+                })
             } header: {
                 SectionHeader(String(localized: "Conversations")) {
                     Button {
@@ -277,6 +280,8 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        // A conversation moving to the top slides there.
+        .animation(.easeInOut(duration: 0.25), value: viewModel.followedChats.map(\.id))
         // Topic and follow-up counts for the conversations that aren't open,
         // from what Weft saved for them. Re-read when the list of
         // conversations changes and when another one is opened (the one
